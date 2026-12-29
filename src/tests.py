@@ -48,7 +48,7 @@ async def flow(p):
     for theme, diff, size in (('park', 'normal', (540, 980)), ('candy', 'easy', (390, 844)), ('night', 'hard', (1366, 680))):
         b, g, L = await page(p, size)
         await g.add_init_script("if(!localStorage.getItem('%s'))localStorage.setItem('%s',JSON.stringify({theme:'%s',diff:'%s',coins:5,muted:true}))" % (PREF, PREF, theme, diff))
-        await g.goto(URL + '?debug=1'); await g.wait_for_timeout(700); await g.evaluate(JS_SET); S = []
+        await g.goto(URL + '?debug=1&offline=1'); await g.wait_for_timeout(700); await g.evaluate(JS_SET); S = []
         async def shot(n): S.append(n); await g.screenshot(path=f'{OUT}/{theme}_{n}.png')
         async def drops(rs):
             for r in rs: assert await until(g, READY), '没等到可落子'; await g.evaluate("r=>__drop(r)", r); await g.wait_for_timeout(120)
@@ -67,11 +67,11 @@ async def records(p):
     """三次通关留名 → 刷新 → 三个榜单条目仍在，并且按难度隔离"""
     b, g, L = await page(p, (540, 980)); R = []
     for _ in range(3):
-        await g.goto(URL + '?debug=1'); await g.wait_for_timeout(300); n = await g.evaluate("()=>JSON.parse(localStorage.getItem('%s')||'[]').filter(r=>r.version===2).length" % REC)
-        await g.evaluate("i=>{const D=__dbg;D.G.diff=['easy','normal','hard'][i];D.G.layer=10;D.G.perfects=8;D.G.bestCombo=5;D.G.runMs=70000+i*5000;D.finish('jackpot',{amount:1200,jack:true,superJack:false})}", _)
+        await g.goto(URL + '?debug=1&offline=1'); await g.wait_for_timeout(300); n = await g.evaluate("()=>JSON.parse(localStorage.getItem('%s')||'[]').filter(r=>r.version===3).length" % REC)
+        await g.evaluate("i=>{const D=__dbg;D.G.diff=['easy','normal','hard'][i];D.G.layer=10;D.G.perfects=8;D.G.bestCombo=5;D.G.runMs=70000+i*5000;D.G.coverages=i===1?[.8,...Array(9).fill(1)]:Array(10).fill(1);D.finish('jackpot',{amount:1200,jack:true,superJack:false})}", _)
         await g.fill('#playerNameInput', '玩家' + str(_)); await g.click('#btnSubmitName'); await g.wait_for_timeout(100)
-        R.append((n, await g.evaluate("()=>JSON.parse(localStorage.getItem('%s')||'[]').filter(r=>r.version===2).length" % REC)))
-    counts = await g.evaluate("()=>{const a=JSON.parse(localStorage.getItem('%s')||'[]');return ['easy','normal','hard'].map(d=>a.filter(r=>r.version===2&&r.diff===d).length)}" % REC)
+        R.append((n, await g.evaluate("()=>JSON.parse(localStorage.getItem('%s')||'[]').filter(r=>r.version===3).length" % REC)))
+    counts = await g.evaluate("()=>{const a=JSON.parse(localStorage.getItem('%s')||'[]');return ['easy','normal','hard'].map(d=>a.filter(r=>r.version===3&&r.diff===d).length)}" % REC)
     print('[榜单] 提交前后:', R, '三档条目:', counts, '通过' if counts == [1, 1, 1] else '失败', ' 错误', L); await b.close()
 
 async def preview(p):
@@ -90,7 +90,7 @@ async def preview(p):
 async def fps(p):
     M = "n=>new Promise(r=>{let a=performance.now(),k=0;(function f(t){k++;if(k<n)requestAnimationFrame(f);else r(Math.round(k*1000/(t-a)))})(a)})"
     for size, d in (((390, 844), 2), ((1366, 680), 1)):
-        b, g, L = await page(p, size, device_scale_factor=d); await g.goto(URL + '?debug=1'); await g.wait_for_timeout(600); await g.evaluate(JS_SET); a = await g.evaluate(M, 90); await g.click('#btnStart')
+        b, g, L = await page(p, size, device_scale_factor=d); await g.goto(URL + '?debug=1&offline=1'); await g.wait_for_timeout(600); await g.evaluate(JS_SET); a = await g.evaluate(M, 90); await g.click('#btnStart')
         for i in range(9):
             await until(g, READY); await g.evaluate("()=>__drop(.975)"); await g.wait_for_timeout(120)
             if i == 4: assert await until(g, "()=>__dbg.G.state==='rage'")

@@ -63,14 +63,24 @@ const LAYERS = [
 /* ---------- 存档键名（要在 G 初始化之前声明，G.records 会立刻读取） ---------- */
 const REC_KEY = 'mengshou_stack_records_v1';
 const PREF_KEY = 'mengshou_stack_prefs_v1';
-const RECORD_VERSION = 2;
+const RECORD_VERSION = 3;
+const LEADERBOARD_API = 'https://turtleee-api.azurewebsites.net/api/leaderboard';
+const OFFLINE_BOARD = location.search.indexOf('offline') >= 0;
+const BOARD_KEYS = ['easy', 'normal', 'hard'];
 
 /* ---------- 全局状态 ---------- */
 const G = {
   state: 'title', diff: 'normal', theme: 'park', char: 'turtle', coins: 5, tickets: 0, pool: 888, poolShow: 888,
   records: loadRecords(), recView: 'normal', playerName: '', highlightRecordId: '', recFromRun: false,
+  boards: {
+    easy: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
+    normal: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
+    hard: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null }
+  },
+  boardMine: {}, submittingName: false,
   stack: [], active: null, falling: null, demo: null, demoPhase: 0, demoK: 0,
   layer: 0, phase: 0, aimT: 0, lastUpdate: 0, perfects: 0, combo: 0, bestCombo: 0, runMs: 0, pendingRun: null,
+  coverages: [],
   chaosRate: 1, chaosTarget: 1, chaosLeft: 0, chaosBeat: 0,
   cam: CAM0, camT: CAM0, shake: 0, flash: 0, beatFlash: 0, time: 0, resultReady: false,
   particles: [], popups: [], rings: [], confetti: [], timers: []
@@ -315,23 +325,107 @@ function savePrefs() {
     localStorage.setItem(PREF_KEY, JSON.stringify({ diff: G.diff, theme: G.theme, char: G.char, coins: G.coins, tickets: G.tickets, pool: G.pool, muted: AU.muted, musicOn: AU.musicOn, playerName: G.playerName }));
   } catch (e) { }
 }
-function bestLine() {
-  const b = recordsFor(G.diff)[0];
-  $('bestLine').textContent = b
-    ? (diff().name + '榜首：' + b.name + ' · ' + fmtRun(b.runMs))
-    : (diff().name + '榜还没有守榜人，等你写下名字');
-}
 function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { } }
 function loadRecords() { try { const a = JSON.parse(localStorage.getItem(REC_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
-function saveRecord(r) {
+function saveLocalRecord(r) {
   G.records.push(r); if (G.records.length > 1000) G.records = G.records.slice(-1000);
   try { localStorage.setItem(REC_KEY, JSON.stringify(G.records)); } catch (e) { }
 }
+function energyFromCoverages(coverages) {
+  return Math.round((coverages || []).slice(0, MAX_LAYER).reduce((sum, value) => sum + clamp(Number(value) || 0, 0, 1), 0) * 100);
+}
+function rankRecordList(records) {
+  return records.slice().sort((a, b) =>
+    (b.energy - a.energy)
+    || (a.runMs - b.runMs)
+    || (b.perfects - a.perfects)
+    || String(a.createdAt || a.ts || '').localeCompare(String(b.createdAt || b.ts || '')))
+    .map((record, index) => Object.assign({}, record, { rank: index + 1 }));
+}
 function recordsFor(d) {
-  return G.records
-    .filter(r => r && r.version === RECORD_VERSION && r.cleared === true && r.diff === d)
-    .sort((a, b) => (a.runMs - b.runMs) || (b.perfects - a.perfects) || (b.earned - a.earned) || (a.ts - b.ts))
-    .slice(0, 50);
+  return G.boards[d] ? G.boards[d].records.slice() : [];
+}
+function localBoardRecords(d) {
+  return rankRecordList(G.records.filter(r =>
+    r && r.version === RECORD_VERSION && r.cleared === true && r.diff === d && Number.isFinite(r.energy)));
+}
+async function readApiResponse(response) {
+  let data = null;
+  try { data = await response.json(); } catch (e) { }
+  if (!response.ok || !data || data.ok === false) throw new Error((data && data.error) || '全服榜单暂时无法连接');
+  return data;
+}
+async function loadBoard(d, force) {
+  const state = G.boards[d];
+  if (OFFLINE_BOARD) {
+    state.records = localBoardRecords(d).slice(0, 50);
+    state.total = localBoardRecords(d).length;
+    state.loaded = true; state.loading = false; state.error = '';
+    return state;
+  }
+  if (state.promise) return state.promise;
+  if (!force && state.loaded && !state.error) return state;
+  state.loading = true; state.error = '';
+  state.promise = (async () => {
+    try {
+      const response = await fetch(LEADERBOARD_API + '?difficulty=' + encodeURIComponent(d), { cache: 'no-store' });
+      const data = await readApiResponse(response);
+      state.records = Array.isArray(data.records) ? data.records : [];
+      state.total = Number(data.total) || state.records.length;
+      state.loaded = true;
+      return state;
+    } catch (error) {
+      state.loaded = false;
+      state.error = error && error.message ? error.message : '全服榜单暂时无法连接';
+      throw error;
+    } finally {
+      state.loading = false; state.promise = null;
+    }
+  })();
+  return state.promise;
+}
+async function persistLeaderboardRecord(record) {
+  if (OFFLINE_BOARD) {
+    saveLocalRecord(record);
+    const ranked = localBoardRecords(record.diff);
+    const mine = ranked.find(item => item.id === record.id);
+    const state = G.boards[record.diff];
+    state.records = ranked.slice(0, 50); state.total = ranked.length; state.loaded = true; state.loading = false; state.error = '';
+    return { records: state.records, total: state.total, rank: mine.rank, submitted: mine };
+  }
+  const response = await fetch(LEADERBOARD_API, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      difficulty: record.diff,
+      name: record.name,
+      coverages: record.coverages,
+      perfects: record.perfects,
+      runMs: record.runMs,
+      char: record.char,
+      theme: record.theme
+    })
+  });
+  const data = await readApiResponse(response);
+  const state = G.boards[record.diff];
+  state.records = Array.isArray(data.records) ? data.records : [];
+  state.total = Number(data.total) || state.records.length;
+  state.loaded = true; state.loading = false; state.error = '';
+  return data;
+}
+async function bestLine() {
+  const d = G.diff;
+  $('bestLine').textContent = DIFFS[d].name + '全服榜读取中…';
+  try {
+    const state = await loadBoard(d, true);
+    if (G.diff !== d) return;
+    const top = state.records[0];
+    $('bestLine').textContent = top
+      ? (DIFFS[d].name + '榜首：' + top.name + ' · ' + top.energy + ' 能量')
+      : (DIFFS[d].name + '榜还没有守榜人，等你写下名字');
+  } catch (error) {
+    if (G.diff === d) $('bestLine').textContent = DIFFS[d].name + '全服榜暂时无法连接';
+  }
 }
 function cleanPlayerName(value) {
   return Array.from(String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f]/g, '').trim()).slice(0, 12).join('');
@@ -364,35 +458,64 @@ function medalSvg(rank) {
     + crown + '</svg>';
 }
 function renderRecords() {
-  const list = recordsFor(G.recView), rows = $('recRows');
+  const state = G.boards[G.recView], rows = $('recRows');
+  const list = state.records.slice();
+  const mine = G.boardMine[G.recView];
+  if (mine && !list.some(record => record.id === mine.id)) list.push(mine);
+  const empty = $('recEmpty'), retry = $('btnRecRetry');
   const board = $('ovRecords');
   board.classList.remove('board-easy', 'board-normal', 'board-hard');
   board.classList.add('board-' + G.recView);
-  rows.innerHTML = ''; $('recEmpty').hidden = list.length > 0;
+  rows.innerHTML = '';
   $('recKicker').textContent = G.recView === 'hard' ? 'HELL ARCHIVE · 10F CLEAR' : G.recView === 'normal' ? 'NIGHTMARE LEAGUE · 10F CLEAR' : 'ROOKIE LEAGUE · 10F CLEAR';
   $('recTitle').textContent = DIFFS[G.recView].name + '通关榜';
+  if (state.loading || (!state.loaded && !state.error)) {
+    $('recBest').textContent = '正在连接全服榜…';
+    empty.hidden = false; $('recEmptyTitle').textContent = '正在读取全服榜单'; $('recEmptyText').textContent = '所有玩家的成绩都保存在 Azure 云端'; $('recEmptyIcon').textContent = '…'; retry.hidden = true;
+    return;
+  }
+  if (state.error) {
+    $('recBest').textContent = '全服榜暂时无法连接';
+    empty.hidden = false; $('recEmptyTitle').textContent = '读取失败'; $('recEmptyText').textContent = state.error; $('recEmptyIcon').textContent = '!'; retry.hidden = false;
+    return;
+  }
+  empty.hidden = list.length > 0; retry.hidden = true;
+  $('recEmptyTitle').textContent = '榜单还是空的'; $('recEmptyText').textContent = '通关并留下名字，成为第一位守榜人。'; $('recEmptyIcon').textContent = '?';
   const mineIndex = G.highlightRecordId ? list.findIndex(r => r.id === G.highlightRecordId) : -1;
   $('recBest').textContent = list.length
-    ? ('共 ' + list.length + ' 位守榜人 · 用时越短排名越高' + (mineIndex >= 0 ? ' · 你的新成绩第 ' + (mineIndex + 1) + ' 名' : ''))
+    ? ('全服共 ' + state.total + ' 位守榜人 · 能量越高排名越高' + (mineIndex >= 0 ? ' · 你的新成绩第 ' + (list[mineIndex].rank || mineIndex + 1) + ' 名' : ''))
     : '还没有人留下名字';
   list.forEach((r, i) => {
+    const rankNo = r.rank || i + 1;
     const tr = document.createElement('tr');
-    tr.className = (i === 0 ? 'podium gold' : i === 1 ? 'podium silver' : i === 2 ? 'podium bronze' : '');
+    tr.className = (rankNo === 1 ? 'podium gold' : rankNo === 2 ? 'podium silver' : rankNo === 3 ? 'podium bronze' : '');
     if (r.id && r.id === G.highlightRecordId) tr.classList.add('mine');
     const rank = document.createElement('td');
-    if (i < 3) {
-      const medal = document.createElement('span'); medal.className = 'medal-logo'; medal.innerHTML = medalSvg(i);
+    if (rankNo <= 3) {
+      const medal = document.createElement('span'); medal.className = 'medal-logo'; medal.innerHTML = medalSvg(rankNo - 1);
       rank.appendChild(medal);
     } else {
-      const num = document.createElement('span'); num.className = 'rank-num'; num.textContent = i + 1; rank.appendChild(num);
+      const num = document.createElement('span'); num.className = 'rank-num'; num.textContent = rankNo; rank.appendChild(num);
     }
     const name = document.createElement('td'); name.className = 'player-cell'; name.textContent = r.name;
     if (r.id && r.id === G.highlightRecordId) { const mark = document.createElement('span'); mark.className = 'new-mark'; mark.textContent = '新'; name.appendChild(mark); }
+    const energy = document.createElement('td'); energy.className = 'energy-cell'; energy.textContent = r.energy;
     const time = document.createElement('td'); time.className = 'time-cell'; time.textContent = fmtRun(r.runMs);
     const perfect = document.createElement('td'); perfect.textContent = r.perfects + '/' + MAX_LAYER;
-    const reward = document.createElement('td'); reward.className = 'reward-cell'; reward.textContent = '+' + r.earned + ' 票';
-    tr.append(rank, name, time, perfect, reward);
+    tr.append(rank, name, energy, perfect, time);
     rows.appendChild(tr);
+  });
+}
+function selectBoard(d, force) {
+  G.recView = d;
+  document.querySelectorAll('#recDiffSeg button').forEach(button => button.classList.toggle('on', button.dataset.d === d));
+  renderRecords(); showOnly('ovRecords');
+  const pending = loadBoard(d, force);
+  renderRecords();
+  return pending.then(() => {
+    if (G.recView === d) renderRecords();
+  }).catch(() => {
+    if (G.recView === d) renderRecords();
   });
 }
 
@@ -437,7 +560,7 @@ function startGame() {
   $('stage').classList.remove('is-raging'); $('rageFx').hidden = true; $('rageFx').classList.remove('show');
   showOnly(null); $('ladder').hidden = false; $('hint').hidden = true; $('meter').hidden = true;
   const b = mkChar(W0, 0); b.landY = 0; b.y = -430; b.vy = -60; b.sq = 1.06;
-  G.stack = [b]; G.layer = 0; G.perfects = 0; G.combo = 0; G.bestCombo = 0; G.runMs = 0;
+  G.stack = [b]; G.layer = 0; G.perfects = 0; G.combo = 0; G.bestCombo = 0; G.runMs = 0; G.coverages = [];
   G.active = null; G.falling = null; G.demo = null; G.timers = []; G.pendingRun = null; G.highlightRecordId = '';
   G.chaosRate = 1; G.chaosTarget = 1; G.chaosLeft = 0; G.chaosBeat = 0;
   G.camT = CAM0; G.cam = CAM0; G.state = 'intro'; MU.silentUntil = 0;
@@ -536,6 +659,7 @@ function land() {
   setExpr(a, a.perfect ? 'star' : 'happy', 1.3); setExpr(below, 'happy', 0.9);
   a.riskTarget = 0; a.look = 0;
   G.stack.push(a); G.active = null; G.layer++;
+  G.coverages.push(clamp(r, 0, 1));
   SFX.land(G.layer);
   let txt, col;
   if (a.perfect) {
@@ -707,15 +831,17 @@ function finish(kind, val) {
   const bonus = G.perfects * 5; earned += bonus;
   G.tickets += earned;
   if (kind === 'jackpot') {
+    const coverages = G.coverages.slice(0, MAX_LAYER).map(value => Math.round(value * 10000) / 10000);
+    const energy = energyFromCoverages(coverages);
     G.pendingRun = {
       version: RECORD_VERSION, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
       cleared: true, diff: G.diff, theme: G.theme, char: G.char, layer: placed,
-      perfects: G.perfects, bestCombo: G.bestCombo, earned, runMs: Math.round(G.runMs),
-      ts: Date.now(), payout: val.amount, payoutTitle: title
+      perfects: G.perfects, bestCombo: G.bestCombo, earned, runMs: Math.round(G.runMs), energy, coverages,
+      ts: Date.now(), createdAt: new Date().toISOString(), payout: val.amount, payoutTitle: title
     };
     $('nameDiff').textContent = D.name;
     const stamp = $('nameSummary'); stamp.replaceChildren();
-    [['通关用时', fmtRun(G.runMs)], ['完美次数', G.perfects + '/' + MAX_LAYER], ['本局奖励', '+' + earned + ' 票']].forEach(([label, value]) => {
+    [['能量值', energy + ' 能量'], ['完美次数', G.perfects + '/' + MAX_LAYER], ['本局奖励', '+' + earned + ' 票']].forEach(([label, value]) => {
       const cell = document.createElement('div'), small = document.createElement('small'), b = document.createElement('b');
       small.textContent = label; b.textContent = value; cell.append(small, b); stamp.appendChild(cell);
     });
@@ -735,19 +861,33 @@ function finish(kind, val) {
   showOnly('ovResult'); $('hint').hidden = true; $('ladder').hidden = true; $('meter').hidden = true;
   updateHUD(); savePrefs(); bestLine();
 }
-function submitPendingName() {
-  if (G.state !== 'name' || !G.pendingRun) return;
+async function submitPendingName() {
+  if (G.state !== 'name' || !G.pendingRun || G.submittingName) return;
   const input = $('playerNameInput'), name = cleanPlayerName(input.value);
   if (!name) {
-    $('nameError').hidden = false; const card = input.closest('.name-card');
+    $('nameError').textContent = '先写下名字，才能登上榜单。'; $('nameError').hidden = false; const card = input.closest('.name-card');
     card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake'); input.focus();
     return;
   }
-  const record = Object.assign({}, G.pendingRun, { name, ts: Date.now() });
-  saveRecord(record);
-  G.pendingRun = null; G.playerName = name; G.highlightRecordId = record.id; G.recView = record.diff; G.recFromRun = true;
-  savePrefs(); SFX.win(); confettiBurst(34);
-  renderRecords(); showOnly('ovRecords'); bestLine();
+  const button = $('btnSubmitName'), card = input.closest('.name-card');
+  G.submittingName = true; button.disabled = true; button.textContent = '正在写入全服榜…'; $('nameError').hidden = true;
+  try {
+    const record = Object.assign({}, G.pendingRun, { version: RECORD_VERSION, name, ts: Date.now(), createdAt: G.pendingRun.createdAt || new Date().toISOString() });
+    const data = await persistLeaderboardRecord(record);
+    const saved = data.submitted || record;
+    G.pendingRun = null; G.playerName = name; G.highlightRecordId = saved.id; G.boardMine[record.diff] = saved;
+    G.recView = record.diff; G.recFromRun = true;
+    document.querySelectorAll('#recDiffSeg button').forEach(b => b.classList.toggle('on', b.dataset.d === G.recView));
+    savePrefs(); SFX.win(); confettiBurst(34);
+    renderRecords(); showOnly('ovRecords'); bestLine();
+  } catch (error) {
+    $('nameError').textContent = (error && error.message) || '上榜失败，请检查网络后重试';
+    $('nameError').hidden = false;
+    card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+    input.focus();
+  } finally {
+    G.submittingName = false; button.disabled = false; button.textContent = '写下名字，登上榜单';
+  }
 }
 
 /* =========================================================
@@ -1009,11 +1149,11 @@ btn('btnStart', startGame);
 btn('btnHelp', () => { SFX.click(); showOnly('ovHelp'); });
 btn('btnHelpClose', () => { SFX.click(); showOnly('ovTitle'); });
 btn('btnRecords', () => {
-  SFX.click(); G.recView = G.diff; G.highlightRecordId = ''; G.recFromRun = false;
-  document.querySelectorAll('#recDiffSeg button').forEach(b => b.classList.toggle('on', b.dataset.d === G.recView));
-  renderRecords(); showOnly('ovRecords');
+  SFX.click(); G.highlightRecordId = ''; G.recFromRun = false; G.boardMine = {};
+  selectBoard(G.diff, true);
 });
-btn('btnRecClose', () => { SFX.click(); G.highlightRecordId = ''; bestLine(); showOnly('ovTitle'); });
+btn('btnRecClose', () => { SFX.click(); G.highlightRecordId = ''; G.boardMine = {}; bestLine(); showOnly('ovTitle'); });
+btn('btnRecRetry', () => { SFX.click(); selectBoard(G.recView, true); });
 btn('btnRecAgain', startGame);
 btn('btnSubmitName', submitPendingName);
 btn('btnAgain', () => { if (G.resultReady) startGame(); });
@@ -1021,9 +1161,7 @@ btn('btnHome', () => { SFX.click(); showTitle(); });
 btn('muteBtn', toggleMute);
 btn('musicBtn', toggleMusic);
 document.querySelectorAll('#recDiffSeg button').forEach(b => b.addEventListener('click', e => {
-  e.currentTarget.blur(); SFX.click(); G.recView = b.dataset.d;
-  document.querySelectorAll('#recDiffSeg button').forEach(x => x.classList.toggle('on', x === b));
-  renderRecords();
+  e.currentTarget.blur(); SFX.click(); selectBoard(b.dataset.d, true);
 }));
 $('playerNameInput').addEventListener('input', () => { $('nameError').hidden = true; });
 document.querySelectorAll('#diffSeg button').forEach(b => b.addEventListener('click', e => {

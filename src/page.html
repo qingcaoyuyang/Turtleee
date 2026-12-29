@@ -133,7 +133,7 @@
         <li><b>3</b><span>宽度<b>超过</b>下面那只 = 压不住，整局结束；小一点永远安全。</span></li>
         <li><b>4</b><span>越接近 100% 越完美：<b>完美</b>会累积连击、彩票加成与转盘运气。</span></li>
         <li><b>5</b><span>叠到第 5 只会进入<b>龟龟狂暴</b>；叠满 10 只就能抽<b>幸运转盘</b>抢奖池。</span></li>
-        <li><b>6</b><span>通关后写下名字，按用时登上对应难度的长期榜单。</span></li>
+        <li><b>6</b><span>通关后写下名字，按 10 只乌龟的总能量登上对应难度的全服榜。</span></li>
       </ol>
       <p class="tip">每只限时 10 秒。噩梦第 7 只、地狱第 5 只开始持续加速；地狱末段还会乱速与变异闪烁。</p>
       <div class="row"><button class="big alt" id="btnHelpClose">明白了</button></div>
@@ -156,13 +156,14 @@
       </div>
       <div class="table-wrap leader-table">
         <table aria-label="通关排行榜">
-          <thead><tr><th>名次</th><th>玩家</th><th>用时</th><th>完美</th><th>奖励</th></tr></thead>
+          <thead><tr><th>名次</th><th>玩家</th><th>能量</th><th>完美</th><th>用时</th></tr></thead>
           <tbody id="recRows"></tbody>
         </table>
         <div id="recEmpty" class="empty-board" hidden>
-          <span class="empty-medal" aria-hidden="true">?</span>
-          <b>榜单还是空的</b>
-          <small>通关并留下名字，成为第一位守榜人。</small>
+          <span class="empty-medal" id="recEmptyIcon" aria-hidden="true">?</span>
+          <b id="recEmptyTitle">榜单还是空的</b>
+          <small id="recEmptyText">通关并留下名字，成为第一位守榜人。</small>
+          <button class="board-retry" id="btnRecRetry" hidden>重新加载</button>
         </div>
       </div>
       <div class="row board-actions">
@@ -184,7 +185,7 @@
       </label>
       <p class="name-error" id="nameError" role="alert" hidden>先写下名字，才能登上榜单。</p>
       <button class="big name-submit" id="btnSubmitName">写下名字，登上榜单</button>
-      <p class="tip">同一难度按通关用时排名，再比较完美次数与奖励；龟龟和鸭鸭共用榜单。</p>
+      <p class="tip">同一难度按 10 只乌龟的覆盖率总能量排名：每只 100% 计 100 能量，满分 1000；同能量再比用时。</p>
     </div>
   </div>
 

@@ -12,13 +12,14 @@
 
 - 游戏：<https://tt.gesichen.top>
 - GitHub：<https://github.com/qingcaoyuyang/Turtleee>
-- 托管：Azure Static Web Apps 免费版（东亚区域）
+- 前端托管：Azure Static Web Apps 免费版（东亚区域）
+- 全服榜 API：Azure Functions + Azure Table Storage（东亚区域）
 
-推送到 GitHub `main` 分支后，GitHub Actions 会自动把根目录的 `index.html` 发布到 Azure。
+推送到 GitHub `main` 分支后，GitHub Actions 会同时发布前端和榜单 API。
 
 ## 玩
 
-双击 `index.html` 就能玩，不用联网、不用安装任何东西。
+双击 `index.html` 就能玩，不用安装任何东西；读取或提交全服榜时需要联网。
 
 - 空格 / 点画面：放下角色（龟龟或鸭鸭）
 - 叠到第 5 只会触发 2 秒「龟龟狂暴了！」动效并自动继续；叠满 10 层抽幸运转盘
@@ -27,8 +28,9 @@
 - 噩梦从第 7 只逐只加速，终速为旧街机难度终速的 1.6 倍
 - 地狱从第 5 只加速，第 9 只进入随机乱速，第 10 只是离散闪烁、停留时长随机的变异龟
 - 通关后输入名字上榜；三档难度分别排名，龟龟和鸭鸭共用同一难度榜
-- 榜单先按通关用时排序，再比较完美次数、奖励和提交时间；前三名显示金、银、铜乌龟奖牌
-- 通关榜、彩票和设置存在浏览器本地（localStorage），刷新页面不会丢
+- 能量值等于 10 只乌龟覆盖率百分比的加和：10 只都是 100% 为 1000 能量，一只 80%、其余 100% 为 980 能量
+- 全服榜先按能量从高到低排名，能量相同时再比较通关用时；前三名显示金、银、铜乌龟奖牌
+- 全服榜保存在 Azure Table Storage，所有玩家共享且长期保留；彩票和设置仍保存在浏览器本地
 
 ## 目录
 
@@ -47,6 +49,10 @@ src/
   sheet.html      浏览器直接查看角色造型与表情
   shoot.py        截图小工具
   fonts/          字体文件（站酷快乐体、Baloo 2）
+api/
+  src/functions/leaderboard.js  全服榜查询与提交接口
+  src/lib/ranking.js            能量计算、校验与排名规则
+  test/                           API 单元测试
 ```
 
 ## 改完重新打包
@@ -66,6 +72,7 @@ playwright install chromium
 python3 src/tests.py             # 不带参数 = 全跑
                                  # 也可以只跑某几项：real / flow / records / preview / fps
                                  # 换浏览器：BROWSER=firefox 或 BROWSER=webkit
+npm test --prefix api            # 榜单 API 的能量与排名规则测试
 ```
 
 ## 字体与许可
@@ -75,5 +82,5 @@ python3 src/tests.py             # 不带参数 = 全跑
 
 ## 存档键名
 
-`mengshou_stack_prefs_v1`（设置）、`mengshou_stack_records_v1`（通关榜）——沿用原键名。
-旧版非通关记录会保留在存储里，但不会混入新的三档通关榜。
+`mengshou_stack_prefs_v1`（设置、彩票）继续保存在浏览器本地。
+`mengshou_stack_records_v1` 只用于 `?offline=1` 的本地测试模式；正式站点使用 Azure Table Storage 的 `leaderboard` 表。

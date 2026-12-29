@@ -354,6 +354,7 @@ button{font-family:inherit}
 .name-card.shake{animation:nameShake .28s ease}
 .name-error{margin:1.3cqw 0 0!important;color:#C82B36!important;font-size:2.5cqw!important;font-weight:800}
 .name-submit{width:100%;margin-top:2.6cqw}
+.name-submit:disabled{opacity:.62;cursor:wait;transform:none}
 .name-card .tip{margin-top:2.4cqw;text-align:left}
 @keyframes nameShake{25%{transform:translateX(-1.2cqw)}75%{transform:translateX(1.2cqw)}}
 
@@ -374,13 +375,14 @@ button{font-family:inherit}
 .leader-table{position:relative;z-index:1;padding:.8cqw;background:rgba(255,255,255,.56);border:.4cqw solid rgba(42,27,61,.10);
   box-shadow:inset 0 1.2cqw 2.4cqw rgba(104,76,48,.08)}
 .leader-table table{table-layout:fixed;font-size:2.45cqw}
-.leader-table th:nth-child(1){width:17%}.leader-table th:nth-child(2){width:31%}.leader-table th:nth-child(3){width:20%}
+.leader-table th:nth-child(1){width:16%}.leader-table th:nth-child(2){width:29%}.leader-table th:nth-child(3){width:19%}
+.leader-table th:nth-child(4){width:16%}.leader-table th:nth-child(5){width:20%}
 .leader-table td{height:10.2cqw;vertical-align:middle}
 .leader-table th{padding-top:.4cqw;padding-bottom:.8cqw;text-transform:uppercase;letter-spacing:.08em}
 .leader-table td:first-child{text-align:center;padding-left:.2cqw;padding-right:.2cqw}
 .leader-table .player-cell{overflow:hidden;text-overflow:ellipsis;font-weight:800;color:var(--ink)}
-.leader-table .time-cell{font-family:var(--num);font-weight:800;font-size:3cqw;color:#2F6EA5}
-.leader-table .reward-cell{font-family:var(--num);font-weight:800;color:#B3272C}
+.leader-table .energy-cell{font-family:var(--num);font-weight:800;font-size:3.2cqw;color:#B3272C}
+.leader-table .time-cell{font-family:var(--num);font-weight:800;font-size:2.65cqw;color:#2F6EA5}
 .leader-table tr.podium td{background:linear-gradient(90deg,rgba(249,206,75,.20),rgba(255,255,255,.12))}
 .leader-table tr.silver td{background:linear-gradient(90deg,rgba(185,203,222,.24),rgba(255,255,255,.08))}
 .leader-table tr.bronze td{background:linear-gradient(90deg,rgba(201,124,76,.18),rgba(255,255,255,.08))}
@@ -399,6 +401,9 @@ button{font-family:inherit}
 .empty-medal{display:grid;place-items:center;width:11cqw;height:11cqw;margin-bottom:.8cqw;border-radius:50%;
   background:linear-gradient(145deg,#F5D46A,#B78C2C);border:.55cqw solid var(--ink);font-family:var(--num);font-size:5cqw;font-weight:800;color:#4A3763;
   box-shadow:inset 0 .7cqw 0 rgba(255,255,255,.38),0 .7cqw 0 rgba(42,27,61,.2)}
+.board-retry{margin-top:1.4cqw;padding:1cqw 2.8cqw;border:.45cqw solid currentColor;border-radius:99px;background:transparent;
+  color:inherit;font-family:var(--disp);font-size:2.7cqw;font-weight:700;cursor:pointer}
+.board-retry:active{transform:translateY(.35cqw)}
 .board-actions .big{min-height:9.4cqw}
 
 /* 小白：明亮清爽 */
@@ -422,8 +427,8 @@ button{font-family:inherit}
 #ovRecords.board-normal .leader-table th{color:#CDB6DA}
 #ovRecords.board-normal .leader-table td{border-color:rgba(255,255,255,.10);color:#FFF7EA}
 #ovRecords.board-normal .player-cell{color:#fff}
+#ovRecords.board-normal .energy-cell{color:#FFE06A;text-shadow:0 0 1.4cqw rgba(255,192,66,.52)}
 #ovRecords.board-normal .time-cell{color:#7EDBFF}
-#ovRecords.board-normal .reward-cell{color:#FFE06A}
 #ovRecords.board-normal .note,#ovRecords.board-normal .empty-board{color:#D6C5E3}
 #ovRecords.board-normal .empty-board b{color:#fff}
 
@@ -457,8 +462,8 @@ button{font-family:inherit}
 #ovRecords.board-hard .leader-table th{color:#F08D6B;text-shadow:0 0 1.2cqw rgba(255,72,39,.52)}
 #ovRecords.board-hard .leader-table td{border-color:rgba(255,129,85,.13);color:#FFF5E7}
 #ovRecords.board-hard .player-cell{color:#FFF8E8;text-shadow:0 0 1.1cqw rgba(255,169,86,.32)}
-#ovRecords.board-hard .time-cell{color:#FFD16C}
-#ovRecords.board-hard .reward-cell{color:#FF8067}
+#ovRecords.board-hard .energy-cell{color:#FFB15E;text-shadow:0 0 1.6cqw rgba(255,74,43,.78)}
+#ovRecords.board-hard .time-cell{color:#E8D2C0}
 #ovRecords.board-hard .leader-table tr.podium td{background:linear-gradient(90deg,rgba(255,185,60,.22),rgba(255,57,74,.06) 48%,rgba(255,255,255,.02))}
 #ovRecords.board-hard .leader-table tr.silver td{background:linear-gradient(90deg,rgba(207,224,240,.17),rgba(255,255,255,.02))}
 #ovRecords.board-hard .leader-table tr.bronze td{background:linear-gradient(90deg,rgba(255,127,65,.18),rgba(255,255,255,.02))}
