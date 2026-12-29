@@ -8,6 +8,14 @@
 标题页「角色」一行随时切换。
 看准宽度比下面那只略小的一瞬间轻点落下，叠满 10 层通关。
 
+## 在线地址
+
+- 游戏：<https://tt.gesichen.top>
+- GitHub：<https://github.com/qingcaoyuyang/Turtleee>
+- 托管：Azure Static Web Apps 免费版（东亚区域）
+
+推送到 GitHub `main` 分支后，GitHub Actions 会自动把根目录的 `index.html` 发布到 Azure。
+
 ## 玩
 
 双击 `index.html` 就能玩，不用联网、不用安装任何东西。
