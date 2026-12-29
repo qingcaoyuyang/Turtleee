@@ -1,0 +1,9 @@
+<!DOCTYPE html><meta charset="utf-8"><title>乌龟造型表</title><style>body{margin:0;background:#EAF3E2}canvas{display:block;max-width:100%}</style><canvas id="c"></canvas><script src="art.js"></script><script>
+// 造型表：直接双击打开。?t=0,1,2 选乌龟  ?e=idle,happy,star,shock,dizzy,worried,sad,strain 选表情  ?u=420 壳宽  ?c=4 每行几只
+const A=window.ART,q=new URLSearchParams(location.search),cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const kd=q.get('k')||'turtle',RS=A.rosterOf(kd);
+const list=(q.get('t')||RS.map((_,i)=>i).join(',')).split(',').map(Number),ex=(q.get('e')||'idle').split(','),U=+(q.get('u')||420),cols=+(q.get('c')||4),risk=+(q.get('r')||0);
+const items=[];for(const e of ex)for(const t of list)items.push([t,e]);
+const cw=U*1.16,ch=U*0.72;cv.width=cw*cols;cv.height=ch*Math.ceil(items.length/cols);ctx.fillStyle='#EAF3E2';ctx.fillRect(0,0,cv.width,cv.height);
+items.forEach(([t,e],i)=>{const x=(i%cols+.5)*cw,y=(Math.floor(i/cols)+.90)*ch;A.character(ctx,{kind:kd,w:U,x,y,tier:t,sq:1,expr:e,blink:0,look:0,paddle:0,risk},{time:0.35,aura:false});ctx.fillStyle='#5a4a6a';ctx.font='15px sans-serif';ctx.textAlign='center';ctx.fillText(t+' '+RS[t].name+(e==='idle'?'':' · '+e),x,y+24);});
+</script>

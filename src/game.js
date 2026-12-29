@@ -1,0 +1,1082 @@
+/* =========================================================
+   game.js — 龟龟叠叠乐 · 玩法 / HUD / 音乐 / 相机
+   ========================================================= */
+(function () {
+'use strict';
+const A = window.ART, $ = id => document.getElementById(id);
+const cv = $('game'), ctx = cv.getContext('2d');
+const clamp = A.clamp, frac = p => p - Math.floor(p);
+const easeOutCubic = x => 1 - Math.pow(1 - x, 3);
+const easeOutBack = x => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+
+/* ---------- 世界尺寸 ---------- */
+const VW = 480, VH = 900, W0 = 220, CAM0 = -640;
+const HOVER = 90;          // 悬停的乌龟离塔顶多高
+const FOLLOW = 446;        // 塔顶最高只升到离画面上沿这么远，再叠镜头就跟着上移
+const MAX_LAYER = 10, MIN_FRAC = 0.24, MAX_MUL = 1.06, OVER_TOL = 1.005;
+let W = 1, H = 1, DPR = 1, S = 1, OY = 0;
+
+function resize() {
+  const r = cv.getBoundingClientRect();
+  W = Math.max(1, r.width || 1); H = Math.max(1, r.height || 1);
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  S = Math.min(W / VW, H / VH); OY = (H - VH * S) / 2;
+  A.setScale(S * DPR);
+  skyCache.key = '';
+  sizeWheel();
+  if (G.state === 'title' && G.demo) G.camT = titleCam();
+}
+window.addEventListener('resize', resize);
+
+/* ---------- 配置 ---------- */
+const DIFFS = {
+  easy: {
+    name: '小白', speedAt: () => 1.00, perfect: 0.940, blindFrom: null, jackW: 1.0,
+    note: '小白：等同原标准，稳定节奏，完美窗口 94%'
+  },
+  normal: {
+    name: '噩梦', speedAt: n => n < 7 ? 1.00 : Math.max(0.50, 1.00 - (n - 6) * 0.125),
+    perfect: 0.950, blindFrom: 8, jackW: 0.72,
+    note: '噩梦：第 7 只起逐只加速，终速为旧街机 1.6 倍'
+  },
+  hard: {
+    name: '地狱', speedAt: n => n < 5 ? 1.00 : Math.max(0.42, 0.92 - (n - 5) * 0.10),
+    perfect: 0.965, blindFrom: 7, jackW: 0.48,
+    note: '地狱：第 5 只起加速，第 9 只乱速，第 10 只变异闪烁'
+  }
+};
+const LADDER = [5, 10, 20, 50, 60, 120, 200, 300, 500];
+const LAYERS = [
+  { period: 2300, mode: 'linear', tip: '匀速胀缩，比下面略小时按下' },
+  { period: 2000, mode: 'linear', tip: '' },
+  { period: 1750, mode: 'linear', tip: '快一点了' },
+  { period: 1520, mode: 'linear', tip: '' },
+  { period: 1320, mode: 'linear', tip: '过半了，稳住' },
+  { period: 1140, mode: 'linear', tip: '' },
+  { period: 980,  mode: 'linear', tip: '节奏更紧' },
+  { period: 840,  mode: 'linear', tip: '真正的考验' },
+  { period: 700,  mode: 'linear', tip: '还剩两只' },
+  { period: 560,  mode: 'pulse',  tip: '终盘心跳变速！' }
+];
+
+/* ---------- 存档键名（要在 G 初始化之前声明，G.records 会立刻读取） ---------- */
+const REC_KEY = 'mengshou_stack_records_v1';
+const PREF_KEY = 'mengshou_stack_prefs_v1';
+const RECORD_VERSION = 2;
+
+/* ---------- 全局状态 ---------- */
+const G = {
+  state: 'title', diff: 'normal', theme: 'park', char: 'turtle', coins: 5, tickets: 0, pool: 888, poolShow: 888,
+  records: loadRecords(), recView: 'normal', playerName: '', highlightRecordId: '', recFromRun: false,
+  stack: [], active: null, falling: null, demo: null, demoPhase: 0, demoK: 0,
+  layer: 0, phase: 0, aimT: 0, lastUpdate: 0, perfects: 0, combo: 0, bestCombo: 0, runMs: 0, pendingRun: null,
+  chaosRate: 1, chaosTarget: 1, chaosLeft: 0, chaosBeat: 0,
+  cam: CAM0, camT: CAM0, shake: 0, flash: 0, beatFlash: 0, time: 0, resultReady: false,
+  particles: [], popups: [], rings: [], confetti: [], timers: []
+};
+const diff = () => DIFFS[G.diff];
+const theme = () => A.THEMES[G.theme];
+const cfg = (layer = G.layer) => LAYERS[Math.min(layer, LAYERS.length - 1)];
+const topT = () => G.stack[G.stack.length - 1];
+const mutationMode = (layer = G.layer) => G.diff === 'hard' && layer === MAX_LAYER - 1;
+const blind = () => mutationMode() || (diff().blindFrom != null && G.layer >= diff().blindFrom);
+const luckOf = () => clamp(G.perfects / MAX_LAYER, 0, 1);
+const levelValue = n => n <= 0 ? 0 : LADDER[Math.min(n, 9) - 1];
+const maxMul = () => G.layer === 0 ? 1.0 : MAX_MUL;
+const baseRate = (layer = G.layer) => 1 / (cfg(layer).period * diff().speedAt(layer + 1));
+const stackTopY = () => { const t = topT(); return t.y - A.topOf(t); };
+const landingY = (below, w) => below.y - A.stackDY(below, w);
+function shapeS(mode, p) {
+  if (mode === 'linear') return p < 0.5 ? p * 2 : (1 - p) * 2;
+  const s = 0.5 - 0.5 * Math.cos(2 * Math.PI * p);
+  return Math.pow(s, 1.7);
+}
+function widthAt(p) { const lo = W0 * MIN_FRAC, hi = W0 * maxMul(); return lo + (hi - lo) * shapeS(cfg().mode, frac(p)); }
+function mkChar(w, tier) {
+  return { w, x: 0, y: 0, tier, kind: G.char, sq: 1, sqv: 0, rot: 0, expr: 'idle', exprT: 0, blink: 0, blinkNext: 1 + Math.random() * 3, look: 0, paddle: 0, sweat: 0, risk: 0, riskTarget: 0 };
+}
+function after(t, fn) { G.timers.push({ t, fn }); }
+const restExpr = (i, n) => (n - 1 - i >= 2 + i * 3 ? 'strain' : 'idle');   // i：从下往上第几只，n：总数
+function setExpr(t, e, dur) { t.expr = e; t.exprT = dur; }
+
+/* =========================================================
+   音频
+   ========================================================= */
+const AU = { ctx: null, master: null, sfx: null, mus: null, noise: null, muted: false, musicOn: true };
+const now = () => AU.ctx.currentTime;
+function ensureAudio() {
+  try {
+    if (!AU.ctx) {
+      const C = window.AudioContext || window.webkitAudioContext; if (!C) return;
+      const c = new C(); AU.ctx = c;
+      AU.master = c.createGain(); AU.master.gain.value = AU.muted ? 0 : 0.7; AU.master.connect(c.destination);
+      AU.sfx = c.createGain(); AU.sfx.gain.value = 1; AU.sfx.connect(AU.master);
+      AU.mus = c.createGain(); AU.mus.gain.value = AU.musicOn ? 0.42 : 0; AU.mus.connect(AU.master);
+      const b = c.createBuffer(1, c.sampleRate, c.sampleRate), d = b.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      AU.noise = b;
+    }
+    if (AU.ctx.state === 'suspended') AU.ctx.resume();
+  } catch (e) { }
+}
+function tone(type, f, t, dur, vol, dest, o) {
+  o = o || {}; const c = AU.ctx; if (!c) return;
+  const os = c.createOscillator(), g = c.createGain();
+  os.type = type; os.frequency.setValueAtTime(f, t);
+  if (o.slide) os.frequency.exponentialRampToValueAtTime(Math.max(20, o.slide), t + (o.slideT || dur));
+  const a = o.att || 0.005;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(Math.max(vol, 0.0002), t + a);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + a + dur);
+  os.connect(g); g.connect(dest || AU.sfx);
+  os.start(t); os.stop(t + a + dur + 0.05);
+}
+function nz(t, dur, vol, ft, fq, dest) {
+  const c = AU.ctx; if (!c) return;
+  const s = c.createBufferSource(); s.buffer = AU.noise;
+  const f = c.createBiquadFilter(); f.type = ft || 'highpass'; f.frequency.value = fq || 6000;
+  const g = c.createGain(); g.gain.setValueAtTime(Math.max(vol, 0.0002), t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f); f.connect(g); g.connect(dest || AU.sfx);
+  s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.03);
+}
+const SFX = {
+  click() { if (AU.ctx) tone('triangle', 560, now(), 0.06, 0.10); },
+  coin() { if (!AU.ctx) return; const t = now(); tone('square', 988, t, 0.07, 0.06); tone('square', 1319, t + 0.07, 0.28, 0.06); },
+  drop() { if (!AU.ctx) return; const t = now(); tone('sine', 880, t, 0.16, 0.08, null, { slide: 300 }); nz(t, 0.14, 0.04, 'bandpass', 2200); },
+  land(n) { if (!AU.ctx) return; const t = now(); tone('sine', 170 + n * 18, t, 0.22, 0.42, null, { slide: 62 }); nz(t, 0.09, 0.12, 'lowpass', 800); tone('triangle', 240, t + 0.03, 0.14, 0.07, null, { slide: 520 }); },
+  perfect(combo) {
+    if (!AU.ctx) return; const t = now(), b = 660 * Math.pow(2, Math.min(combo - 1, 6) / 12);
+    [0, 4, 7, 12, 16].forEach((s, i) => tone('sine', b * Math.pow(2, s / 12), t + i * 0.05, 0.45, 0.10));
+    nz(t + 0.05, 0.3, 0.04, 'highpass', 9000);
+  },
+  wobble() { if (!AU.ctx) return; const t = now(); for (let i = 0; i < 6; i++) tone('square', 320 - i * 22, t + i * 0.12, 0.10, 0.04); },
+  fall() { if (!AU.ctx) return; const t = now(); tone('sine', 1200, t, 0.85, 0.08, null, { slide: 170 }); nz(t + 0.7, 0.45, 0.16, 'lowpass', 900); },
+  sad() { if (!AU.ctx) return; const t = now(); [392, 370, 349].forEach((f, i) => { tone('triangle', f, t + i * 0.32, 0.3, 0.09); }); tone('triangle', 311, t + 0.98, 0.6, 0.09, null, { slide: 280 }); },
+  tick() { if (AU.ctx) tone('square', 1500, now(), 0.03, 0.04); },
+  alarm() { if (!AU.ctx) return; const t = now(); for (let i = 0; i < 3; i++) tone('square', 760, t + i * 0.15, 0.08, 0.05); },
+  fanfare() { if (!AU.ctx) return; const t = now(); [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => { tone('square', f, t + i * 0.10, 0.20, 0.045); tone('triangle', f, t + i * 0.10, 0.24, 0.08); }); },
+  win() { if (!AU.ctx) return; const t = now(); [784, 988, 1175, 1568, 1976].forEach((f, i) => tone('triangle', f, t + i * 0.08, 0.4, 0.10)); },
+  rage() {
+    if (!AU.ctx) return; const t = now();
+    tone('sawtooth', 92, t, 1.65, 0.11, null, { slide: 46, slideT: 1.45 });
+    tone('square', 370, t, 0.22, 0.08, null, { slide: 740 });
+    nz(t + 0.04, 0.55, 0.12, 'bandpass', 780);
+    [0, 0.18, 0.36].forEach((d, i) => tone('triangle', 930 + i * 180, t + d, 0.24, 0.07, null, { slide: 410 }));
+  },
+  metro(big, layer) { if (!AU.ctx) return; const t = now(), r = 196 * Math.pow(2, layer * 2 / 12); if (big) tone('triangle', r * 1.5, t, 0.09, 0.08); else tone('sine', r, t, 0.16, 0.20, null, { slide: r * 0.5 }); }
+};
+/* 生成式背景音乐：瞄准时与胀缩节拍同步 */
+const MU = { pos: 0, sched: -1, rate: 4, base: 0, silentUntil: 0 };
+const MEL = [0, 4, 7, 4, 9, 7, 4, 2, 0, 4, 7, 12, 11, 7, 4, 2];
+const ROOTS = [0, -3, 5, 7], CHORDS = [[0, 4, 7], [-3, 0, 4], [5, 9, 12], [7, 11, 14]];
+function stepRate() {
+  if (G.state === 'aim') return 8 * baseRate() * 1000;
+  if (G.state === 'title' || G.state === 'result') return 3.6;
+  if (G.state === 'wheel') return WH.state === 'done' ? 0 : 11;
+  if (G.state === 'failing' || G.state === 'rage' || G.state === 'name') return 0;
+  return MU.rate || 4;
+}
+function alignMusic() { MU.base = (Math.floor(MU.sched / 8) + 1) * 8; MU.sched = MU.base - 1; MU.pos = MU.base; }
+function musicTick(dt) {
+  const r = stepRate();
+  if (G.state === 'aim') MU.pos = MU.base + G.phase * 8; else MU.pos += dt * r;
+  if (r > 0) MU.rate = r;
+  if (!AU.ctx || r <= 0) { MU.sched = Math.floor(MU.pos); return; }
+  const ahead = MU.pos + r * 0.07; let n = 0;
+  while (MU.sched + 1 <= ahead && n++ < 6) { MU.sched++; playStep(MU.sched, now() + Math.max(0, (MU.sched - MU.pos) / r), 1 / r); }
+  if (MU.sched + 1 <= ahead) MU.sched = Math.floor(ahead);
+}
+function playStep(k, t, sd) {
+  if (!AU.musicOn || G.time < MU.silentUntil) return;
+  const s = ((k % 16) + 16) % 16, bar = ((Math.floor(k / 16) % 4) + 4) % 4;
+  const L = Math.min(G.layer, MAX_LAYER - 1);
+  const inten = (G.state === 'title' || G.state === 'result') ? 0 : L <= 2 ? 1 : L <= 5 ? 2 : 3;
+  const shift = G.state === 'wheel' ? 5 : [0, 0, 2, 2, 3, 3, 5, 5, 7, 0][L];
+  const R = 261.63 * Math.pow(2, shift / 12), f = n => R * Math.pow(2, n / 12);
+  const ch = CHORDS[bar];
+  if (s === 0) ch.forEach((n, i) => tone('sine', f(n) / 2, t, sd * 12, 0.035, AU.mus, { att: sd * 3 }));
+  if (s % 4 === 0) tone('triangle', f(ROOTS[bar]) / 2, t, sd * 2.4, 0.22, AU.mus);
+  if (inten >= 1 && (s === 0 || s === 8)) tone('sine', 150, t, 0.26, 0.4, AU.mus, { slide: 45, slideT: 0.12 });
+  if (inten >= 2 && (s === 4 || s === 12)) nz(t, 0.09, 0.10, 'bandpass', 1700, AU.mus);
+  if (inten >= 1 && s % 2 === 0) nz(t, 0.02, inten >= 2 ? 0.035 : 0.02, 'highpass', 8500, AU.mus);
+  const n = MEL[s];
+  if (s % 2 === 0 || inten >= 2) {
+    tone('sine', f(n), t, inten === 0 ? 0.5 : 0.34, inten === 0 ? 0.07 : 0.085, AU.mus);
+    tone('triangle', f(n) * 2, t, 0.06, 0.02, AU.mus);
+  }
+  if (inten >= 3 && s % 2 === 1) tone('triangle', f(ch[(s >> 1) % 3] + 12), t, 0.16, 0.03, AU.mus);
+}
+
+/* =========================================================
+   HUD
+   ========================================================= */
+const rungsEl = $('rungs');
+let groundCache = null, farCache = null;
+const skyCache = { cv: null, c: null, key: '' };
+function drawSky(th, alt) {
+  const bucket = th.night ? Math.floor(G.time * 4) : 0;
+  const key = G.theme + '|' + W + '|' + H + '|' + DPR + '|' + Math.round(alt / 6) + '|' + bucket;
+  if (skyCache.key !== key) {
+    if (!skyCache.cv) { skyCache.cv = document.createElement('canvas'); skyCache.c = skyCache.cv.getContext('2d'); }
+    const pw = Math.round(W * DPR), ph = Math.round(H * DPR);
+    if (skyCache.cv.width !== pw || skyCache.cv.height !== ph) { skyCache.cv.width = pw; skyCache.cv.height = ph; }
+    skyCache.c.setTransform(DPR, 0, 0, DPR, 0, 0);
+    A.sky(skyCache.c, W, H, th, alt, G.time);
+    skyCache.key = key;
+  }
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.drawImage(skyCache.cv, 0, 0, W, H);
+}
+
+function buildLadder() {
+  rungsEl.innerHTML = '';
+  for (let i = 1; i <= MAX_LAYER; i++) {
+    const d = document.createElement('div');
+    const R = A.rosterOf(G.char)[i];
+    d.className = 'rung' + (i === MAX_LAYER ? ' top' : '');
+    d.style.setProperty('--c1', A.tint(R.head, 0.30));
+    d.style.setProperty('--c2', A.shade(R.head, 0.12));
+    const c = document.createElement('canvas'); c.width = 132; c.height = 102;
+    A.portrait(c.getContext('2d'), c.width, c.height, i, theme(), G.char);
+    const em = document.createElement('em');
+    em.textContent = i === MAX_LAYER ? '奖池' : levelValue(i);
+    if (i === MAX_LAYER) em.style.fontSize = '3.2cqw';
+    d.appendChild(c); d.appendChild(em);
+    rungsEl.appendChild(d);
+  }
+}
+function updateLadder() {
+  const rs = rungsEl.children;
+  for (let i = 0; i < rs.length; i++) {
+    const n = i + 1;
+    rs[i].classList.toggle('done', n <= G.layer);
+    rs[i].classList.toggle('cur', n === G.layer + 1 && (G.state === 'aim' || G.state === 'drop'));
+  }
+}
+function updateHUD() {
+  $('coins').textContent = G.coins; $('tickets').textContent = G.tickets;
+  $('diffTag').textContent = diff().name + ' · ' + theme().name;
+  $('plaqueTxt').textContent = G.coins > 0 ? 'FREE PLAY' : 'INSERT COIN';
+  $('plaque').classList.toggle('coin', G.coins <= 0);
+  const cb = $('combo');
+  if (G.combo > 1) { cb.hidden = false; $('comboNum').textContent = '×' + G.combo; } else cb.hidden = true;
+}
+let meterLo = 0.5, meterHi = 1.2;
+const mpos = r => clamp((r - meterLo) / (meterHi - meterLo), 0, 1) * 100;
+function setZone(id, a, b) { const el = $(id); el.style.bottom = a + '%'; el.style.height = Math.max(0, b - a) + '%'; }
+function setupMeter() {
+  const below = topT(), D = diff();
+  meterLo = (W0 * MIN_FRAC) / below.w; meterHi = (W0 * maxMul()) / below.w;
+  setZone('zOk', 0, mpos(D.perfect)); setZone('zPerf', mpos(D.perfect), mpos(1)); setZone('zRed', mpos(1), 100);
+  $('mLine').style.bottom = mpos(1) + '%';
+  $('meter').hidden = blind();
+}
+function updateNeedle(r) { $('needle').style.bottom = mpos(r) + '%'; $('needleTxt').textContent = Math.round(r * 100) + '%'; }
+function updateTimer(left) {
+  const v = clamp(left, 0, 10), el = $('clock');
+  $('clockRing').style.setProperty('--p', (v * 10).toFixed(1));
+  el.classList.toggle('low', v <= 3.2 && v > 0);
+  $('timerNum').textContent = Math.ceil(v);
+}
+let bannerTimer = 0;
+function banner(text, dur) {
+  const el = $('banner'); el.textContent = text; el.classList.add('show');
+  clearTimeout(bannerTimer); bannerTimer = setTimeout(() => el.classList.remove('show'), (dur || 1.8) * 1000);
+}
+function showOnly(id) {
+  ['ovTitle', 'ovHelp', 'ovName', 'ovWheel', 'ovResult', 'ovRecords'].forEach(o => { $(o).hidden = o !== id; });
+  $('stage').classList.toggle('is-title', id === 'ovTitle' || id === 'ovHelp' || id === 'ovName' || id === 'ovRecords');
+  if (id === 'ovTitle') G.camT = titleCam();
+}
+function bumpPool() { const p = $('jackPod'); p.classList.remove('hot'); void p.offsetWidth; p.classList.add('hot'); }
+
+/* ---------- 纪录 ---------- */
+function loadPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREF_KEY) || '{}');
+    if (p && typeof p === 'object') {
+      if (DIFFS[p.diff]) G.diff = p.diff;
+      if (A.THEMES[p.theme]) G.theme = p.theme;
+      if (p.char === 'duck' || p.char === 'turtle') G.char = p.char;
+      if (Number.isFinite(p.coins)) G.coins = clamp(p.coins | 0, 0, 99);
+      if (Number.isFinite(p.tickets)) G.tickets = Math.max(0, p.tickets | 0);
+      if (Number.isFinite(p.pool)) G.pool = clamp(p.pool | 0, 888, 99999);
+      G.poolShow = G.pool;
+      if (typeof p.muted === 'boolean') AU.muted = p.muted;
+      if (typeof p.musicOn === 'boolean') AU.musicOn = p.musicOn;
+      if (typeof p.playerName === 'string') G.playerName = cleanPlayerName(p.playerName);
+    }
+  } catch (e) { }
+}
+function savePrefs() {
+  try {
+    localStorage.setItem(PREF_KEY, JSON.stringify({ diff: G.diff, theme: G.theme, char: G.char, coins: G.coins, tickets: G.tickets, pool: G.pool, muted: AU.muted, musicOn: AU.musicOn, playerName: G.playerName }));
+  } catch (e) { }
+}
+function bestLine() {
+  const b = recordsFor(G.diff)[0];
+  $('bestLine').textContent = b
+    ? (diff().name + '榜首：' + b.name + ' · ' + fmtRun(b.runMs))
+    : (diff().name + '榜还没有守榜人，等你写下名字');
+}
+function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { } }
+function loadRecords() { try { const a = JSON.parse(localStorage.getItem(REC_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+function saveRecord(r) {
+  G.records.push(r); if (G.records.length > 1000) G.records = G.records.slice(-1000);
+  try { localStorage.setItem(REC_KEY, JSON.stringify(G.records)); } catch (e) { }
+}
+function recordsFor(d) {
+  return G.records
+    .filter(r => r && r.version === RECORD_VERSION && r.cleared === true && r.diff === d)
+    .sort((a, b) => (a.runMs - b.runMs) || (b.perfects - a.perfects) || (b.earned - a.earned) || (a.ts - b.ts))
+    .slice(0, 50);
+}
+function cleanPlayerName(value) {
+  return Array.from(String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f]/g, '').trim()).slice(0, 12).join('');
+}
+function fmtRun(ms) {
+  const tenths = Math.max(0, Math.round((Number(ms) || 0) / 100));
+  const sec = Math.floor(tenths / 10);
+  return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0') + '.' + (tenths % 10);
+}
+function medalSvg(rank) {
+  const p = [
+    ['金', '#FFF4A4', '#F7C63C', '#B56A13', '#E84B42', '#FFE176'],
+    ['银', '#FFFFFF', '#CFDBE6', '#788CA2', '#4F83BD', '#A8D5FF'],
+    ['铜', '#FFD4AA', '#D7864A', '#85401F', '#267E72', '#7EE0CF']
+  ][rank];
+  const crown = rank === 0 ? '<path d="M28 10 30 5 35 8 40 5 42 10 37 10 35 7.5 33 10z" fill="url(#ma' + rank + ')" stroke="#2A1B3D" stroke-width="1.3" stroke-linejoin="round"/>' : '';
+  return '<svg viewBox="0 0 72 72" role="img" aria-label="' + p[0] + '牌乌龟奖牌">'
+    + '<defs><linearGradient id="ma' + rank + '" x1="0" y1="0" x2="1" y2="1"><stop stop-color="' + p[1] + '"/><stop offset=".48" stop-color="' + p[2] + '"/><stop offset="1" stop-color="' + p[3] + '"/></linearGradient>'
+    + '<linearGradient id="mb' + rank + '" x1="0" y1="0" x2="0" y2="1"><stop stop-color="' + p[4] + '"/><stop offset="1" stop-color="' + p[5] + '"/></linearGradient>'
+    + '<radialGradient id="mc' + rank + '" cx=".34" cy=".28" r=".75"><stop stop-color="#fff" stop-opacity=".85"/><stop offset=".5" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#000" stop-opacity=".18"/></radialGradient></defs>'
+    + '<path d="M23 47 17 68l10-5 7 6 5-16z" fill="url(#mb' + rank + ')" stroke="#2A1B3D" stroke-width="2" stroke-linejoin="round"/>'
+    + '<path d="M49 47 55 68l-10-5-7 6-5-16z" fill="url(#mb' + rank + ')" stroke="#2A1B3D" stroke-width="2" stroke-linejoin="round"/>'
+    + '<circle cx="36" cy="35" r="25" fill="url(#ma' + rank + ')" stroke="#2A1B3D" stroke-width="2.5"/>'
+    + '<circle cx="36" cy="35" r="20.2" fill="url(#mc' + rank + ')" stroke="' + p[3] + '" stroke-width="1.2"/>'
+    + '<path d="M21 37c2-12 9-17 17-17s15 5 17 17c-2 8-8 12-17 12s-15-4-17-12z" fill="' + p[2] + '" stroke="#2A1B3D" stroke-width="2"/>'
+    + '<path d="M29 26c2-3 5-5 8-6M23 34l27 8M25 42l22-14M32 49l10-21M41 49l6-19" fill="none" stroke="' + p[3] + '" stroke-width="1.35" opacity=".72"/>'
+    + '<circle cx="50" cy="34" r="6.7" fill="' + p[1] + '" stroke="#2A1B3D" stroke-width="2"/><circle cx="52.3" cy="32.5" r="1.3" fill="#2A1B3D"/>'
+    + '<path d="M53.2 37.4q2.3 1.6 4.2-.2" fill="none" stroke="#2A1B3D" stroke-width="1.2" stroke-linecap="round"/>'
+    + '<path d="M21.5 37c3.2 2.4 6.4 2.4 9.5 0M42.5 45.5c5.6 1.7 10.3.8 14.5-3" fill="none" stroke="' + p[1] + '" stroke-width="1.6" stroke-linecap="round" opacity=".85"/>'
+    + crown + '</svg>';
+}
+function renderRecords() {
+  const list = recordsFor(G.recView), rows = $('recRows');
+  const board = $('ovRecords');
+  board.classList.remove('board-easy', 'board-normal', 'board-hard');
+  board.classList.add('board-' + G.recView);
+  rows.innerHTML = ''; $('recEmpty').hidden = list.length > 0;
+  $('recKicker').textContent = G.recView === 'hard' ? 'HELL ARCHIVE · 10F CLEAR' : G.recView === 'normal' ? 'NIGHTMARE LEAGUE · 10F CLEAR' : 'ROOKIE LEAGUE · 10F CLEAR';
+  $('recTitle').textContent = DIFFS[G.recView].name + '通关榜';
+  const mineIndex = G.highlightRecordId ? list.findIndex(r => r.id === G.highlightRecordId) : -1;
+  $('recBest').textContent = list.length
+    ? ('共 ' + list.length + ' 位守榜人 · 用时越短排名越高' + (mineIndex >= 0 ? ' · 你的新成绩第 ' + (mineIndex + 1) + ' 名' : ''))
+    : '还没有人留下名字';
+  list.forEach((r, i) => {
+    const tr = document.createElement('tr');
+    tr.className = (i === 0 ? 'podium gold' : i === 1 ? 'podium silver' : i === 2 ? 'podium bronze' : '');
+    if (r.id && r.id === G.highlightRecordId) tr.classList.add('mine');
+    const rank = document.createElement('td');
+    if (i < 3) {
+      const medal = document.createElement('span'); medal.className = 'medal-logo'; medal.innerHTML = medalSvg(i);
+      rank.appendChild(medal);
+    } else {
+      const num = document.createElement('span'); num.className = 'rank-num'; num.textContent = i + 1; rank.appendChild(num);
+    }
+    const name = document.createElement('td'); name.className = 'player-cell'; name.textContent = r.name;
+    if (r.id && r.id === G.highlightRecordId) { const mark = document.createElement('span'); mark.className = 'new-mark'; mark.textContent = '新'; name.appendChild(mark); }
+    const time = document.createElement('td'); time.className = 'time-cell'; time.textContent = fmtRun(r.runMs);
+    const perfect = document.createElement('td'); perfect.textContent = r.perfects + '/' + MAX_LAYER;
+    const reward = document.createElement('td'); reward.className = 'reward-cell'; reward.textContent = '+' + r.earned + ' 票';
+    tr.append(rank, name, time, perfect, reward);
+    rows.appendChild(tr);
+  });
+}
+
+/* ---------- 主题 ---------- */
+function applyTheme() {
+  A.clearSprites(); skyCache.key = '';
+  groundCache = A.buildGround(theme());
+  farCache = A.buildFar(theme());
+  buildLadder(); updateLadder();
+  const jc = $('jackArt'); A.ufo(jc.getContext('2d'), jc.width, jc.height, theme(), G.time);
+  document.body.style.background = G.theme === 'night'
+    ? 'radial-gradient(120% 80% at 50% 0%,#241C4A 0%,#151030 45%,#0A0818 100%)'
+    : G.theme === 'candy'
+      ? 'radial-gradient(120% 80% at 50% 0%,#4A2440 0%,#2E1630 45%,#180D20 100%)'
+      : 'radial-gradient(120% 80% at 50% 0%,#3A2450 0%,#241634 45%,#150D22 100%)';
+  updateHUD();
+}
+
+/* =========================================================
+   流程
+   ========================================================= */
+function resetStack() { const b = mkChar(W0, 0); b.y = 0; G.stack = [b]; }
+function titleCam() {
+  const el = document.querySelector('.settings'), top = el ? el.getBoundingClientRect().top - cv.getBoundingClientRect().top : 0;
+  return top > 0 ? -((top - OY) / S - 30) : CAM0;
+}
+function showTitle() {
+  G.state = 'title'; G.timers = []; G.active = null; G.falling = null;
+  $('stage').classList.remove('is-raging'); $('rageFx').hidden = true; $('rageFx').classList.remove('show');
+  resetStack();
+  const s1 = mkChar(W0 * 0.97, 1); s1.y = landingY(G.stack[0], s1.w); G.stack.push(s1);
+  const s2 = mkChar(W0 * 0.94, 2); s2.y = landingY(s1, s2.w); G.stack.push(s2);
+  G.demo = mkChar(W0 * 0.8, 3); G.demo.paddle = 1; G.demoPhase = 0; G.demoK = 0;
+  G.combo = 0; MU.silentUntil = 0;
+  showOnly('ovTitle'); $('ladder').hidden = true; $('meter').hidden = true; $('hint').hidden = true;
+  updateHUD(); updateTimer(10);
+}
+function startGame() {
+  ensureAudio();
+  if (G.coins <= 0) { G.coins = 1; banner('免费投币 +1，开玩！'); }
+  G.coins--; G.pool += 12; bumpPool();
+  $('stage').classList.remove('is-raging'); $('rageFx').hidden = true; $('rageFx').classList.remove('show');
+  showOnly(null); $('ladder').hidden = false; $('hint').hidden = true; $('meter').hidden = true;
+  const b = mkChar(W0, 0); b.landY = 0; b.y = -430; b.vy = -60; b.sq = 1.06;
+  G.stack = [b]; G.layer = 0; G.perfects = 0; G.combo = 0; G.bestCombo = 0; G.runMs = 0;
+  G.active = null; G.falling = null; G.demo = null; G.timers = []; G.pendingRun = null; G.highlightRecordId = '';
+  G.chaosRate = 1; G.chaosTarget = 1; G.chaosLeft = 0; G.chaosBeat = 0;
+  G.camT = CAM0; G.cam = CAM0; G.state = 'intro'; MU.silentUntil = 0;
+  A.clearSprites();
+  buildLadder(); updateHUD(); updateLadder(); updateTimer(10); SFX.coin(); savePrefs();
+}
+function finishIntro() {
+  if (G.state !== 'intro') return;
+  const b = G.stack[0]; b.y = b.landY; b.sq = 0.74; b.sqv = 0; dust(b);
+  G.shake = Math.max(G.shake, 0.12); SFX.land(0); G.state = 'ready'; $('hint').hidden = false;
+  setExpr(b, 'happy', 0.9);
+  after(0.32, spawn);
+}
+const MUTATION_SIZES = [0.38, 0.54, 0.72, 0.90, 1.02];
+function setMutation(a, animate) {
+  const choices = MUTATION_SIZES.map((s, i) => i).filter(i => i !== a.mutIndex);
+  a.mutIndex = choices[Math.floor(Math.random() * choices.length)];
+  a.mutW = W0 * MUTATION_SIZES[a.mutIndex];
+  a.mutNext = 0.16 + Math.random() * 0.58;
+  a.mutFlash = 0.22;
+  if (animate) {
+    setExpr(a, 'shock', 0.16); a.paddle = 1.15 + Math.random() * 0.55;
+    for (let i = 0; i < 5; i++) sparkle(a);
+    G.flash = Math.max(G.flash, 0.045);
+  }
+}
+function updateChaos(dt) {
+  if (!(G.diff === 'hard' && G.layer === MAX_LAYER - 2)) {
+    G.chaosRate = 1; G.chaosTarget = 1; G.chaosLeft = 0;
+    return;
+  }
+  G.chaosLeft -= dt;
+  if (G.chaosLeft <= 0) {
+    const rates = [0.30, 0.52, 0.84, 1.24, 1.78];
+    let next = rates[Math.floor(Math.random() * rates.length)];
+    if (Math.abs(next - G.chaosTarget) < 0.12) next = rates[(rates.indexOf(next) + 2) % rates.length];
+    G.chaosTarget = next;
+    G.chaosLeft = 0.14 + Math.random() * 0.48;
+    G.chaosBeat++;
+  }
+  G.chaosRate += (G.chaosTarget - G.chaosRate) * (1 - Math.exp(-dt * 18));
+}
+function spawn() {
+  const L = cfg(), D = diff();
+  const a = mkChar(W0 * MIN_FRAC, G.layer + 1);
+  a.hoverY = stackTopY() - HOVER; a.y = a.hoverY - 420; a.spawnT = 0; a.ready = false; a.look = 0; a.paddle = 1;
+  G.active = a; G.phase = 0; G.lastUpdate = performance.now(); G.aimT = 0;
+  if (mutationMode()) {
+    a.mutIndex = Math.floor(Math.random() * MUTATION_SIZES.length);
+    a.mutW = W0 * MUTATION_SIZES[a.mutIndex]; a.mutNext = 0.28 + Math.random() * 0.42; a.mutFlash = 0;
+    a.w = a.mutW; a.expr = 'shock'; a.exprT = 0.42; a.paddle = 1.35;
+  }
+  if (G.diff === 'hard' && G.layer === MAX_LAYER - 2) {
+    G.chaosRate = 0.68; G.chaosTarget = 0.68; G.chaosLeft = 0.12 + Math.random() * 0.24;
+  }
+  G.state = 'aim'; alignMusic();
+  setupMeter(); updateLadder(); updateTimer(10); $('hint').hidden = G.layer >= 3;
+  let tip = L.tip;
+  if (G.diff === 'hard' && G.layer === MAX_LAYER - 2) tip = '节奏失控！靠猜也靠运气';
+  else if (mutationMode()) tip = '变异龟！大小会突然闪烁';
+  else if (blind() && G.layer === diff().blindFrom) tip = '盲叠模式：没有宽度提示了';
+  banner('第 ' + (G.layer + 1) + ' 只 · ' + A.rosterOf(G.char)[G.layer + 1].name + (tip ? ' · ' + tip : ''));
+}
+function onBeat(big) {
+  if (!AU.musicOn) SFX.metro(big, G.layer);
+  G.beatFlash = 1;
+  const m = $('meter'); m.classList.add('beat'); setTimeout(() => m.classList.remove('beat'), 90);
+}
+function advancePhase(ms) {
+  const prev = G.phase;
+  const chaos = G.diff === 'hard' && G.layer === MAX_LAYER - 2 ? G.chaosRate : 1;
+  G.phase += ms * baseRate() * chaos;
+  const h0 = Math.floor(prev * 2), h1 = Math.floor(G.phase * 2);
+  if (h1 > h0) onBeat(h1 % 2 === 1);
+}
+function dropNow(ts) {
+  const a = G.active; if (!a || !a.ready) return;
+  const below = topT(), D = diff();
+  const tnow = performance.now(), t = (typeof ts === 'number' && ts > 0) ? Math.min(ts, tnow) : tnow;
+  const extra = clamp(t - G.lastUpdate, -60, 60);
+  const chaos = G.diff === 'hard' && G.layer === MAX_LAYER - 2 ? G.chaosRate : 1;
+  const p = G.phase + extra * baseRate() * chaos;
+  let w = mutationMode() ? a.mutW : widthAt(p);
+  let r = w / below.w, perfect = false;
+  if (r > 1 && r <= OVER_TOL) { w = below.w; r = 1; }
+  if (r <= 1 && r >= D.perfect) { perfect = true; w = Math.max(w, 0.975 * below.w); r = w / below.w; }
+  a.r = r; a.w = w; a.perfect = perfect; a.vy = -50; a.landY = landingY(below, a.w);
+  if (a.y > a.landY - 1) a.y = a.landY - 1;
+  setExpr(a, 'shock', 0.32); a.paddle = 1.4; a.sweat = 0; a.riskTarget = 0;
+  G.state = 'drop'; SFX.drop(); updateNeedle(r); updateLadder();
+}
+function land() {
+  const a = G.active, below = topT(), r = a.r;
+  if (r > OVER_TOL) return fail();
+  a.sq = 0.74; a.sqv = 0; a.paddle = 0; below.sq = 0.90; below.sqv = 0;
+  setExpr(a, a.perfect ? 'star' : 'happy', 1.3); setExpr(below, 'happy', 0.9);
+  a.riskTarget = 0; a.look = 0;
+  G.stack.push(a); G.active = null; G.layer++;
+  SFX.land(G.layer);
+  let txt, col;
+  if (a.perfect) {
+    G.perfects++; G.combo++; G.bestCombo = Math.max(G.bestCombo, G.combo);
+    txt = G.combo > 1 ? '完美 ×' + G.combo : '完美！'; col = '#FFE066';
+    burstStars(a); SFX.perfect(G.combo); G.flash = 0.22; confettiBurst(18); buzz(18);
+  } else {
+    G.combo = 0;
+    if (r >= 0.86) { txt = '很好'; col = '#C4F5CF'; }
+    else if (r >= 0.72) { txt = '还行'; col = '#FFE1B0'; }
+    else { txt = '太保守'; col = '#FFB199'; }
+  }
+  dust(a);
+  popup(txt, (r * 100).toFixed(1) + '%', 0, a.y - A.topOf(a) - 66, col);
+  G.shake = Math.max(G.shake, 0.13);
+  G.state = 'settle'; $('meter').hidden = true; updateLadder(); updateHUD();
+  if (G.layer === 5) after(0.62, startRage);
+  else if (G.layer >= MAX_LAYER) after(0.8, startWheel);
+  else after(0.44, spawn);
+}
+function fail() {
+  const a = G.active, below = topT();
+  G.active = null; G.falling = a;
+  a.ph = 'teeter'; a.tT = 0; a.teeterDur = 1.15; a.below = below;
+  a.dir = Math.random() < 0.5 ? -1 : 1; a.rot = 0; a.sweat = 1; a.paddle = 0; a.sq = 0.86;
+  setExpr(a, 'shock', 1e9);
+  for (const t of G.stack) { setExpr(t, 'shock', 1e9); t.look = a.dir; }
+  popup('压不住！', '大了 ' + ((a.r - 1) * 100).toFixed(1) + '%', 0, a.y - A.topOf(a) - 66, '#FF8A90');
+  SFX.land(G.layer + 1); G.shake = 0.3; G.state = 'failing'; G.combo = 0; updateHUD(); buzz([30, 40, 60]);
+  $('meter').hidden = true; $('hint').hidden = true; MU.silentUntil = G.time + 1e9;
+  after(0.9, () => SFX.alarm());
+}
+function updateFalling(dt) {
+  const a = G.falling; a.tT += dt;
+  if (a.ph === 'teeter') {
+    const k = Math.min(1, a.tT / a.teeterDur);
+    a.rot = Math.sin(a.tT * 15) * 0.055 * (1 + k * 1.7) + a.dir * k * k * 0.34;
+    if (k >= 1) {
+      a.ph = 'fall'; a.vx = a.dir * 330; a.vy = -210; a.av = a.dir * 5.2; a.paddle = 2;
+      setExpr(a, 'dizzy', 1e9);
+      for (const t of G.stack) setExpr(t, 'sad', 1e9);
+      SFX.fall(); G.shake = 0.22;
+    }
+  } else {
+    a.vy += 2400 * dt; a.x += a.vx * dt; a.y += a.vy * dt; a.rot += a.av * dt;
+    if (!a.done && a.y > G.cam + VH / S + 320) { a.done = true; after(0.3, () => finish('fail')); }
+  }
+}
+function drawOverhang(a) {
+  if (a.ph !== 'teeter' || !a.below) return;
+  const b = a.below, E = b.w * 0.5, y = a.y + A.rimOf(a);
+  const fl = 0.45 + 0.35 * Math.sin(G.time * 16);
+  ctx.save();
+  ctx.globalAlpha = clamp(a.tT / 0.25, 0, 1);
+  ctx.fillStyle = 'rgba(255,60,80,' + (0.22 + 0.2 * fl) + ')';
+  for (const s of [-1, 1]) {
+    const x0 = s * E, x1 = s * a.w * 0.5;
+    ctx.fillRect(Math.min(x0, x1), y - b.w * 0.10, Math.abs(x1 - x0), b.w * 0.20);
+  }
+  ctx.setLineDash([12, 9]); ctx.lineWidth = Math.max(2.5, b.w * 0.016); ctx.strokeStyle = 'rgba(255,80,95,' + (0.6 + 0.4 * fl) + ')';
+  for (const s of [-1, 1]) { ctx.beginPath(); ctx.moveTo(s * E, y - b.w * 0.34); ctx.lineTo(s * E, y + b.w * 0.16); ctx.stroke(); }
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+function startRage() {
+  if (G.state !== 'settle') return;
+  G.state = 'rage'; showOnly(null); $('hint').hidden = true; $('meter').hidden = true;
+  const fx = $('rageFx'); fx.hidden = false; fx.classList.remove('show'); void fx.offsetWidth; fx.classList.add('show');
+  $('stage').classList.add('is-raging');
+  G.shake = Math.max(G.shake, 0.26); G.flash = Math.max(G.flash, 0.18);
+  SFX.rage(); buzz([22, 30, 42]);
+  after(2.0, () => {
+    fx.classList.remove('show'); fx.hidden = true; $('stage').classList.remove('is-raging');
+    G.state = 'settle'; G.shake = Math.max(G.shake, 0.12); after(0.16, spawn);
+  });
+}
+
+/* ---------- 转盘 ---------- */
+const WH = { cv: $('wheel'), c: null, segs: [], ang: 0, state: 'idle', omega: 13, t: 0, T: 1, a0: 0, D: 0, last: -1, lights: 0, win: null, luck: 0, mult: 1, size: 340 };
+WH.c = WH.cv.getContext('2d');
+function sizeWheel() {
+  const s = 340;
+  WH.cv.width = s * DPR; WH.cv.height = s * DPR; WH.size = s;
+  WH.cv.style.width = ''; WH.cv.style.height = '';
+}
+function buildSegs() {
+  const luck = WH.luck = luckOf(); WH.mult = 1 + luck * 0.45;
+  let base = [{ label: '100', v: 100 }, { label: '300', v: 300 }, { label: '150', v: 150 }, { label: '大奖池', v: 'J' }, { label: '120', v: 120 }, { label: '500', v: 500 }, { label: '200', v: 200 }, { label: '250', v: 250 }];
+  if (luck >= 0.55) { base = base.filter(s => s.v !== 100); base.push({ label: '超级奖', v: 'S' }); }
+  const wts = base.map(s => s.v === 'J' ? diff().jackW * 0.8 * (1 + luck * 1.4) : (s.v === 'S' ? 0.45 + luck * 0.35 : 1));
+  const tot = wts.reduce((a, b) => a + b, 0);
+  let acc = 0;
+  WH.segs = base.map((s, i) => {
+    const a0 = acc; acc += wts[i] / tot * Math.PI * 2;
+    const special = s.v === 'J' || s.v === 'S', teal = i % 2 === 0;
+    return Object.assign({}, s, { a0, a1: acc, col: s.v === 'S' ? '#EF4B4B' : s.v === 'J' ? '#F9CE4B' : (teal ? '#3FA7B5' : '#FFE1B4'), tc: special ? '#FFF7EA' : (teal ? '#FFF7EA' : A.INK) });
+  });
+}
+function segAt() {
+  const loc = ((-WH.ang) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+  for (let i = 0; i < WH.segs.length; i++) if (loc >= WH.segs[i].a0 && loc < WH.segs[i].a1) return i;
+  return 0;
+}
+function startWheel() {
+  G.state = 'wheel'; buildSegs(); sizeWheel();
+  WH.ang = Math.random() * Math.PI * 2; WH.state = 'spin'; WH.lights = 0; WH.win = null; WH.last = segAt();
+  $('wheelText').textContent = '轻点转盘停下'; $('wheelTitle').textContent = '十层通关！';
+  const stars = Array.from({ length: MAX_LAYER }, (_, i) => i < G.perfects ? '★' : '☆').join('');
+  $('luckRow').innerHTML = '<span class="stars">' + stars + '</span> · 倍率 ×' + WH.mult.toFixed(2) + (WH.luck >= 0.55 ? ' · 超级奖已解锁' : '');
+  showOnly('ovWheel'); $('hint').hidden = true;
+  SFX.fanfare(); MU.silentUntil = G.time + 1.0; confettiBurst(90);
+  for (const t of G.stack) setExpr(t, 'happy', 1e9);
+}
+function stopWheel() {
+  if (WH.state !== 'spin') return;
+  WH.state = 'stop'; WH.a0 = WH.ang; WH.D = Math.PI * 2 * (2 + Math.random()); WH.T = 3 * WH.D / WH.omega; WH.t = 0;
+  SFX.click(); $('wheelText').textContent = '……';
+}
+function updateWheel(dt) {
+  WH.lights += dt;
+  if (WH.state === 'spin') WH.ang += WH.omega * dt;
+  else if (WH.state === 'stop') {
+    WH.t += dt; const e = Math.min(1, WH.t / WH.T);
+    WH.ang = WH.a0 + WH.D * (1 - Math.pow(1 - e, 3));
+    if (e >= 1) { WH.state = 'suspense'; WH.win = segAt(); WH.susT = 0; }
+  } else if (WH.state === 'suspense') {
+    WH.susT += dt;
+    if (WH.susT > 0.55) {
+      WH.state = 'done'; const s = WH.segs[WH.win], big = s.v === 'J' || s.v === 'S';
+      const baseAmt = s.v === 'J' ? G.pool : (s.v === 'S' ? Math.round(G.pool * 1.5) : s.v);
+      const amt = Math.round(baseAmt * (big ? 1 : WH.mult));
+      $('wheelText').textContent = s.v === 'S' ? '超级大奖！！' : s.v === 'J' ? '大奖池到手！' : '抽中 ' + amt + ' 票';
+      SFX.win(); if (big) { confettiBurst(s.v === 'S' ? 300 : 200); SFX.fanfare(); G.flash = 0.4; }
+      for (const t of G.stack) setExpr(t, 'star', 1e9);
+      after(big ? 1.7 : 1.2, () => { if (big) { G.pool = 888; bumpPool(); } finish('jackpot', { amount: amt, jack: s.v === 'J', superJack: s.v === 'S' }); });
+    }
+  }
+  const idx = segAt();
+  if (idx !== WH.last) { WH.last = idx; if (WH.state === 'spin' || WH.state === 'stop') SFX.tick(); }
+  ctx.save();
+  WH.c.setTransform(DPR, 0, 0, DPR, 0, 0);
+  A.wheel(WH.c, WH, WH.size, theme());
+  ctx.restore();
+}
+
+/* ---------- 结算 ---------- */
+function countUp(n) {
+  const el = $('rEarn'), t0 = performance.now(), dur = Math.min(1400, 400 + n * 2);
+  (function tick(t) {
+    const k = clamp((t - t0) / dur, 0, 1), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = '+' + Math.round(n * e);
+    if (k < 1) requestAnimationFrame(tick); else el.textContent = '+' + n;
+  })(t0);
+}
+function finish(kind, val) {
+  const placed = G.layer, D = diff();
+  let earned = 0, title = '', tip = '';
+  if (kind === 'fail') {
+    earned = levelValue(placed);
+    title = placed >= MAX_LAYER - 2 ? '就差一点！' : (placed >= 5 ? '狂暴后翻车' : '翻车了');
+    tip = '虚线变绿时落下；比下面小一点永远安全。通关后才能留名上榜。';
+    SFX.sad(); MU.silentUntil = G.time + 2.0;
+  } else {
+    earned = val.amount;
+    title = val.superJack ? '超级大奖！！' : val.jack ? '大奖池到手！' : '恭喜抽中！';
+    tip = val.superJack ? '完美次数让超级奖格更宽、倍率更高。' : val.jack ? '奖池已重置为 888，下一局继续累积。' : (G.perfects > 0 ? '已计入完美加成 ×' + WH.mult.toFixed(2) + '。' : '完美次数会提高转盘倍率。');
+    MU.silentUntil = G.time + 0.8;
+  }
+  const bonus = G.perfects * 5; earned += bonus;
+  G.tickets += earned;
+  if (kind === 'jackpot') {
+    G.pendingRun = {
+      version: RECORD_VERSION, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+      cleared: true, diff: G.diff, theme: G.theme, char: G.char, layer: placed,
+      perfects: G.perfects, bestCombo: G.bestCombo, earned, runMs: Math.round(G.runMs),
+      ts: Date.now(), payout: val.amount, payoutTitle: title
+    };
+    $('nameDiff').textContent = D.name;
+    const stamp = $('nameSummary'); stamp.replaceChildren();
+    [['通关用时', fmtRun(G.runMs)], ['完美次数', G.perfects + '/' + MAX_LAYER], ['本局奖励', '+' + earned + ' 票']].forEach(([label, value]) => {
+      const cell = document.createElement('div'), small = document.createElement('small'), b = document.createElement('b');
+      small.textContent = label; b.textContent = value; cell.append(small, b); stamp.appendChild(cell);
+    });
+    const input = $('playerNameInput'); input.value = G.playerName || '';
+    $('nameError').hidden = true; $('playerNameInput').closest('.name-card').classList.remove('shake');
+    G.state = 'name'; G.resultReady = false;
+    showOnly('ovName'); $('hint').hidden = true; $('ladder').hidden = true; $('meter').hidden = true;
+    updateHUD(); savePrefs(); bestLine();
+    after(0.14, () => { try { input.focus({ preventScroll: true }); input.select(); } catch (e) { input.focus(); } });
+    return;
+  }
+  $('rTitle').textContent = title;
+  countUp(earned);
+  $('rDetail').innerHTML = '叠了 <b>' + placed + '/' + MAX_LAYER + '</b> 只 · 完美 <b>' + G.perfects + '</b> 次（+' + bonus + ' 票）<br><span class="sub">最高连击 ×' + Math.max(1, G.bestCombo) + ' · ' + D.name + '难度 · ' + theme().name + '乐园</span>';
+  $('rTip').textContent = tip;
+  G.state = 'result'; G.resultReady = false; after(0.7, () => { G.resultReady = true; });
+  showOnly('ovResult'); $('hint').hidden = true; $('ladder').hidden = true; $('meter').hidden = true;
+  updateHUD(); savePrefs(); bestLine();
+}
+function submitPendingName() {
+  if (G.state !== 'name' || !G.pendingRun) return;
+  const input = $('playerNameInput'), name = cleanPlayerName(input.value);
+  if (!name) {
+    $('nameError').hidden = false; const card = input.closest('.name-card');
+    card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake'); input.focus();
+    return;
+  }
+  const record = Object.assign({}, G.pendingRun, { name, ts: Date.now() });
+  saveRecord(record);
+  G.pendingRun = null; G.playerName = name; G.highlightRecordId = record.id; G.recView = record.diff; G.recFromRun = true;
+  savePrefs(); SFX.win(); confettiBurst(34);
+  renderRecords(); showOnly('ovRecords'); bestLine();
+}
+
+/* =========================================================
+   粒子
+   ========================================================= */
+function dust(a) {
+  for (let i = 0; i < 14; i++) {
+    const s = i % 2 ? 1 : -1;
+    G.particles.push({ k: 'dust', x: s * a.w * (0.22 + Math.random() * 0.16), y: a.y - 2, vx: s * (60 + Math.random() * 140), vy: -(20 + Math.random() * 80), life: 0.55, max: 0.55, size: 4 + Math.random() * 7, col: 'rgba(255,250,235,.95)' });
+  }
+}
+function burstStars(a) {
+  const cy = a.y - A.topOf(a) * 0.6;
+  for (let i = 0; i < 22; i++) {
+    const ang = Math.random() * Math.PI * 2, sp = 130 + Math.random() * 250;
+    G.particles.push({ k: 'star', x: Math.cos(ang) * a.w * 0.3, y: cy, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 130, life: 0.9, max: 0.9, size: 6 + Math.random() * 8, col: i % 3 ? '#FFE066' : '#FFFFFF', rot: Math.random() * 6, vr: (Math.random() - 0.5) * 10 });
+  }
+  G.rings.push({ y: a.y + A.rimOf(a), w: a.w, t: 0 });
+}
+function sparkle(a) {
+  const ang = Math.PI + Math.random() * Math.PI;
+  G.particles.push({ k: 'star', x: Math.cos(ang) * a.w * 0.46, y: a.y - 0.28 * a.w + Math.sin(ang) * a.w * 0.16, vx: 0, vy: -28, life: 0.6, max: 0.6, size: 4 + Math.random() * 4, col: '#FFF6C8', rot: 0, vr: 4, g: 0 });
+}
+function popup(text, sub, x, y, col) { G.popups.push({ text, sub, x, y, t: 0, col }); }
+function confettiBurst(n) {
+  const cols = ['#EF4B4B', '#FFE1B4', '#F9CE4B', '#3FA7B5', '#FFFFFF', '#8FE0A8', '#FF8FB8'];
+  for (let i = 0; i < n; i++) G.confetti.push({ x: Math.random() * W, y: -20 - Math.random() * H * 0.5, vx: (Math.random() - 0.5) * 80, vy: 80 + Math.random() * 160, rot: Math.random() * 6, vr: (Math.random() - 0.5) * 12, w: 5 + Math.random() * 6, h: 9 + Math.random() * 8, col: cols[i % cols.length], life: 4 + Math.random() * 2, round: i % 5 === 0 });
+}
+
+/* =========================================================
+   更新
+   ========================================================= */
+function animChar(t, dt) {
+  t.sqv += ((1 - t.sq) * 420 - t.sqv * 16) * dt; t.sq += t.sqv * dt;
+  if (t.exprT > 0) { t.exprT -= dt; if (t.exprT <= 0) t.expr = 'idle'; }
+  if (t.blink > 0) t.blink -= dt; else { t.blinkNext -= dt; if (t.blinkNext <= 0) { t.blink = 0.12; t.blinkNext = 2 + Math.random() * 3.5; } }
+  t.risk += (t.riskTarget - t.risk) * (1 - Math.exp(-dt * 9));
+}
+function update(dt, tnow) {
+  G.time += dt;
+  if (G.state === 'intro' || G.state === 'ready' || G.state === 'aim' || G.state === 'drop' || G.state === 'settle' || G.state === 'rage') G.runMs += dt * 1000;
+  for (let i = G.timers.length - 1; i >= 0; i--) { const tm = G.timers[i]; tm.t -= dt; if (tm.t <= 0) { G.timers.splice(i, 1); tm.fn(); } }
+
+  if (G.state === 'title' && G.demo) {
+    G.demoPhase += dt / 2.0;
+    const r = 0.52 + 0.66 * (0.5 - 0.5 * Math.cos(2 * Math.PI * G.demoPhase));
+    const dk = Math.floor(G.demoPhase);
+    if (dk !== G.demoK) { G.demoK = dk; G.demo.tier = (dk % MAX_LAYER) + 1; }
+    const d = G.demo;
+    d.w = r * W0 * 0.94; d.y = stackTopY() - HOVER + Math.sin(G.time * 2.4) * 3;
+    d.expr = r > 1 ? 'worried' : 'idle'; d.sweat = r > 0.93 && r <= 1 ? 1 : 0;
+    animChar(d, dt);
+  }
+  if (G.state === 'aim' && G.active) {
+    const a = G.active, below = topT();
+    a.spawnT = Math.min(1, a.spawnT + dt / 0.36);
+    a.y = a.hoverY - 420 * (1 - easeOutCubic(a.spawnT)) + Math.sin(G.time * 3) * 2;
+    if (a.spawnT > 0.6) a.ready = true;
+    if (mutationMode()) {
+      a.mutNext -= dt; a.mutFlash = Math.max(0, (a.mutFlash || 0) - dt);
+      if (a.mutNext <= 0) setMutation(a, true);
+      a.w = a.mutW; a.r = a.w / below.w;
+      a.paddle = Math.max(1, a.paddle - dt * 1.35);
+    } else {
+      updateChaos(dt); advancePhase(dt * 1000); G.lastUpdate = tnow;
+      a.w = widthAt(G.phase); a.r = a.w / below.w;
+      a.expr = 'idle';
+    }
+    a.riskTarget = blind() ? 0 : clamp((a.r - 0.82) / 0.2, 0, 1);
+    if (!mutationMode()) updateNeedle(a.r);
+    if (a.tier >= 10 && Math.random() < dt * 16) sparkle(a);
+    G.aimT += dt;
+    const left = 10 - G.aimT;
+    updateTimer(left);
+    if (left <= 3.2 && left > 0 && Math.floor(left * 2) !== Math.floor((left + dt) * 2)) SFX.tick();
+    if (left <= 0 && a.ready) dropNow(performance.now());
+  }
+  if (G.state === 'drop' && G.active) { const a = G.active; a.vy += 5000 * dt; a.y += a.vy * dt; if (a.y >= a.landY) { a.y = a.landY; land(); } }
+  if (G.state === 'intro' && G.stack[0]) { const b = G.stack[0]; b.vy += 5000 * dt; b.y += b.vy * dt; if (b.y >= b.landY) finishIntro(); }
+  if (G.falling) updateFalling(dt);
+  for (const t of G.stack) animChar(t, dt);
+  if (G.active) animChar(G.active, dt);
+  if (G.falling) animChar(G.falling, dt);
+
+  for (let i = G.particles.length - 1; i >= 0; i--) {
+    const p = G.particles[i]; p.life -= dt;
+    if (p.life <= 0) { G.particles.splice(i, 1); continue; }
+    if (p.k === 'dust') { p.vx *= Math.pow(0.04, dt); p.vy += 60 * dt; }
+    else { p.vy += (p.g === 0 ? 0 : 500) * dt; p.rot += p.vr * dt; }
+    p.x += p.vx * dt; p.y += p.vy * dt;
+  }
+  for (let i = G.rings.length - 1; i >= 0; i--) { G.rings[i].t += dt; if (G.rings[i].t > 0.6) G.rings.splice(i, 1); }
+  for (let i = G.popups.length - 1; i >= 0; i--) { G.popups[i].t += dt; if (G.popups[i].t > 1.4) G.popups.splice(i, 1); }
+  for (let i = G.confetti.length - 1; i >= 0; i--) {
+    const c = G.confetti[i]; c.life -= dt; c.vy += 40 * dt;
+    c.x += (c.vx + Math.sin(G.time * 3 + i) * 30) * dt; c.y += c.vy * dt; c.rot += c.vr * dt;
+    if (c.life <= 0 || c.y > H + 30) G.confetti.splice(i, 1);
+  }
+  if (G.state !== 'title') G.camT = Math.min(CAM0, stackTopY() - FOLLOW);
+  G.cam += (G.camT - G.cam) * (1 - Math.exp(-dt * 3.6));
+  G.shake = Math.max(0, G.shake - dt * 2.2);
+  G.beatFlash = Math.max(0, G.beatFlash - dt * 4);
+  G.flash = Math.max(0, G.flash - dt * 1.2);
+  G.poolShow += (G.pool - G.poolShow) * (1 - Math.exp(-dt * 6));
+  if (Math.abs(G.pool - G.poolShow) < 0.5) G.poolShow = G.pool;
+  $('pool').textContent = Math.round(G.poolShow);
+  musicTick(dt);
+  if (G.state === 'wheel') updateWheel(dt);
+}
+
+/* =========================================================
+   渲染
+   ========================================================= */
+function render() {
+  const th = theme(), alt = Math.max(0, CAM0 - G.cam);
+  const sx = (Math.random() - 0.5) * G.shake * 16, sy = (Math.random() - 0.5) * G.shake * 16;
+  drawSky(th, alt);
+
+  const world = (par) => ctx.setTransform(DPR * S, 0, 0, DPR * S, DPR * (W / 2 + sx), DPR * (OY + sy - S * G.cam * (par == null ? 1 : par)));
+  // 云
+  world(1); A.clouds(ctx, th, G.cam, G.time, VW);
+  // 远景
+  const farY = OY + (VH * 0.47 + alt * 0.40) * S + sy;
+  ctx.setTransform(DPR * S, 0, 0, DPR * S, DPR * (W / 2 + sx), DPR * farY);
+  if (farCache) ctx.drawImage(farCache.cv, farCache.x0, farCache.y0, farCache.w, farCache.h);
+  A.coasterTrain(ctx, G.time, th);
+  A.ferris(ctx, 202, -96, 62, th, G.time);
+  // 草地
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const gg = ctx.createLinearGradient(0, farY - 2, 0, H);
+  gg.addColorStop(0, th.grass); gg.addColorStop(1, th.grass2);
+  ctx.fillStyle = gg; ctx.fillRect(0, farY - 2, W, H - farY + 2);
+  const hz = ctx.createLinearGradient(0, farY - 26 * S, 0, farY + 30 * S);
+  hz.addColorStop(0, 'rgba(255,255,255,0)'); hz.addColorStop(0.5, 'rgba(255,255,255,.35)'); hz.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = hz; ctx.fillRect(0, farY - 26 * S, W, 56 * S);
+  // 近景 + 奖台 + 角色
+  world(1);
+  A.balloons(ctx, G.time, G.cam, th);
+  if (groundCache) ctx.drawImage(groundCache.cv, groundCache.x0, groundCache.y0, groundCache.w, groundCache.h);
+  A.podium(ctx, W0, th, G.time);
+
+  const n = G.stack.length;
+  const sway = n > 4 ? Math.sin(G.time * 1.3) * 0.0026 * (n - 4) : 0;
+  const bob = G.state === 'failing' ? 0 : Math.pow(1 - frac(MU.pos / 4), 8);
+  const aiming = G.state === 'aim' || G.state === 'drop';
+  ctx.save();
+  ctx.translate(0, 0); ctx.rotate(sway);
+  // 光晕统一画在塔后面，不罩住别的乌龟
+  G.stack.forEach(t => A.auraFor(ctx, t, G.time));
+  if (G.state === 'title' && G.demo) A.auraFor(ctx, G.demo, G.time);
+  if (G.active) A.auraFor(ctx, G.active, G.time);
+  G.stack.forEach((t, i) => {
+    const sq = (aiming && i === n - 1) ? t.sq : t.sq * (1 - bob * 0.03);
+    A.characterCached(ctx, { kind: t.kind, w: t.w, x: t.x, y: t.y, tier: t.tier, sq: sq, rot: t.rot, expr: t.expr === 'idle' ? restExpr(i, n) : t.expr, blink: t.blink }, { theme: th, time: G.time, aura: false });
+  });
+  if (G.state === 'title' && G.demo) {
+    A.guide(ctx, topT().w, landingY(topT(), G.demo.w), G.demo.w, G.demo.w / topT().w, diff().perfect, G.time, false, G.demo.y + A.rimOf(G.demo));
+    A.character(ctx, G.demo, { theme: th, time: G.time, aura: false, shadow: false });
+  }
+  if (G.active) {
+    if (G.state === 'aim' && !blind() && G.active.ready) {
+      const a = G.active, b = topT();
+      A.guide(ctx, b.w, landingY(b, a.w), a.w, a.r, diff().perfect, G.time, a.r > 1, a.y + A.rimOf(a));
+    }
+    A.character(ctx, G.active, { theme: th, time: G.time, aura: false, shadow: false });
+  }
+  if (G.falling) { A.characterCached(ctx, G.falling, { theme: th, time: G.time }); drawOverhang(G.falling); }
+  for (const rg of G.rings) {
+    const k = rg.t / 0.6;
+    ctx.strokeStyle = 'rgba(255,240,150,' + (1 - k) + ')'; ctx.lineWidth = 6 * (1 - k) + 1;
+    ctx.beginPath(); ctx.ellipse(0, rg.y, 0.5 * rg.w * (1 + k * 0.7), 0.11 * rg.w * (1 + k * 0.7), 0, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+
+  for (const p of G.particles) {
+    ctx.globalAlpha = clamp(p.life / p.max, 0, 1); ctx.fillStyle = p.col;
+    if (p.k === 'dust') { ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (1.4 - p.life / p.max * 0.6), 0, Math.PI * 2); ctx.fill(); }
+    else { A.starPath(ctx, p.x, p.y, p.size, p.rot || 0); ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  for (const p of G.popups) {
+    const sc = p.t < 0.18 ? easeOutBack(p.t / 0.18) : 1, al = p.t > 1 ? 1 - (p.t - 1) / 0.4 : 1;
+    ctx.save(); ctx.globalAlpha = clamp(al, 0, 1);
+    ctx.translate(p.x, p.y - p.t * 40); ctx.scale(sc, sc);
+    ctx.font = "400 42px 'ZCOOL KuaiLe','PingFang SC',sans-serif";
+    ctx.lineWidth = 8; ctx.strokeStyle = A.INK; ctx.strokeText(p.text, 0, 0);
+    ctx.fillStyle = p.col; ctx.fillText(p.text, 0, 0);
+    if (p.sub) {
+      ctx.font = "400 22px 'ZCOOL KuaiLe','PingFang SC',sans-serif"; ctx.lineWidth = 6;
+      ctx.strokeText(p.sub, 0, 42); ctx.fillStyle = '#FFF7EA'; ctx.fillText(p.sub, 0, 42);
+    }
+    ctx.restore();
+  }
+  // 屏幕空间
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  for (const c of G.confetti) {
+    ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.rot); ctx.fillStyle = c.col;
+    if (c.round) { ctx.beginPath(); ctx.arc(0, 0, c.w * 0.6, 0, Math.PI * 2); ctx.fill(); }
+    else { const hh = c.h * Math.abs(Math.cos(c.rot * 1.3)) + 1; ctx.fillRect(-c.w / 2, -hh / 2, c.w, hh); }
+    ctx.restore();
+  }
+  if (G.state === 'aim' && G.layer === MAX_LAYER - 1) {
+    const mutant = mutationMode(), a = G.active;
+    const s = mutant && a ? Math.max(0.14, (a.mutFlash || 0) / 0.22) : shapeS('pulse', frac(G.phase));
+    const hv = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
+    hv.addColorStop(0, mutant ? 'rgba(255,137,70,0)' : 'rgba(229,72,77,0)');
+    hv.addColorStop(1, mutant ? 'rgba(205,52,255,' + (0.08 + 0.26 * s) + ')' : 'rgba(229,72,77,' + (0.06 + 0.26 * s) + ')');
+    ctx.fillStyle = hv; ctx.fillRect(0, 0, W, H);
+  }
+  if (G.flash > 0) { ctx.fillStyle = 'rgba(255,250,220,' + G.flash + ')'; ctx.fillRect(0, 0, W, H); }
+  const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.45, W / 2, H / 2, Math.max(W, H) * 0.8);
+  vg.addColorStop(0, 'rgba(30,15,45,0)'); vg.addColorStop(1, 'rgba(30,15,45,.22)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+}
+
+/* =========================================================
+   输入
+   ========================================================= */
+function primary(ts) {
+  ensureAudio();
+  if (G.state === 'title') startGame();
+  else if (G.state === 'intro') finishIntro();
+  else if (G.state === 'aim') dropNow(ts);
+  else if (G.state === 'result') { if (G.resultReady) startGame(); }
+  else if (G.state === 'wheel') stopWheel();
+  else if (G.state === 'failing' && G.falling && G.falling.ph === 'teeter') G.falling.tT = G.falling.teeterDur;
+}
+function insertCoin() { ensureAudio(); G.coins++; SFX.coin(); updateHUD(); savePrefs(); banner('投币 +1，共 ' + G.coins + ' 枚', 1.2); }
+function toggleMute() {
+  ensureAudio(); AU.muted = !AU.muted;
+  if (AU.master) AU.master.gain.value = AU.muted ? 0 : 0.7;
+  $('muteBtn').classList.toggle('is-off', AU.muted);
+  $('muteBtn').setAttribute('aria-label', AU.muted ? '开启声音' : '关闭声音'); savePrefs();
+}
+function toggleMusic() {
+  ensureAudio(); AU.musicOn = !AU.musicOn;
+  if (AU.mus) AU.mus.gain.setTargetAtTime(AU.musicOn ? 0.42 : 0, now(), 0.08);
+  $('musicBtn').classList.toggle('is-off', !AU.musicOn);
+  banner(AU.musicOn ? '音乐开启' : '音乐关闭（保留节拍音）', 1.2); savePrefs();
+}
+window.addEventListener('keydown', e => {
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
+    if (e.key === 'Enter') { e.preventDefault(); submitPendingName(); }
+    return;
+  }
+  if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); if (!e.repeat) primary(e.timeStamp); return; }
+  const k = (e.key || '').toLowerCase();
+  if (k === 'c') insertCoin();
+  else if (k === 'm') toggleMute();
+  else if (k === 'b') toggleMusic();
+  else if (k === 'escape') { if (G.state === 'result') showTitle(); else if (!$('ovHelp').hidden) showOnly('ovTitle'); else if (!$('ovRecords').hidden) showOnly('ovTitle'); }
+});
+cv.addEventListener('pointerdown', e => { e.preventDefault(); primary(e.timeStamp); });
+WH.cv.addEventListener('pointerdown', e => { e.preventDefault(); ensureAudio(); stopWheel(); });
+function btn(id, fn) { $(id).addEventListener('click', e => { e.currentTarget.blur(); ensureAudio(); fn(); }); }
+btn('plaque', insertCoin);
+btn('btnStart', startGame);
+btn('btnHelp', () => { SFX.click(); showOnly('ovHelp'); });
+btn('btnHelpClose', () => { SFX.click(); showOnly('ovTitle'); });
+btn('btnRecords', () => {
+  SFX.click(); G.recView = G.diff; G.highlightRecordId = ''; G.recFromRun = false;
+  document.querySelectorAll('#recDiffSeg button').forEach(b => b.classList.toggle('on', b.dataset.d === G.recView));
+  renderRecords(); showOnly('ovRecords');
+});
+btn('btnRecClose', () => { SFX.click(); G.highlightRecordId = ''; bestLine(); showOnly('ovTitle'); });
+btn('btnRecAgain', startGame);
+btn('btnSubmitName', submitPendingName);
+btn('btnAgain', () => { if (G.resultReady) startGame(); });
+btn('btnHome', () => { SFX.click(); showTitle(); });
+btn('muteBtn', toggleMute);
+btn('musicBtn', toggleMusic);
+document.querySelectorAll('#recDiffSeg button').forEach(b => b.addEventListener('click', e => {
+  e.currentTarget.blur(); SFX.click(); G.recView = b.dataset.d;
+  document.querySelectorAll('#recDiffSeg button').forEach(x => x.classList.toggle('on', x === b));
+  renderRecords();
+}));
+$('playerNameInput').addEventListener('input', () => { $('nameError').hidden = true; });
+document.querySelectorAll('#diffSeg button').forEach(b => b.addEventListener('click', e => {
+  e.currentTarget.blur(); ensureAudio(); SFX.click(); G.diff = b.dataset.d;
+  document.querySelectorAll('#diffSeg button').forEach(x => x.classList.toggle('on', x === b));
+  $('diffNote').textContent = diff().note;
+  buildLadder(); updateLadder(); updateHUD(); savePrefs(); bestLine();
+}));
+function applyCharText() {
+  const duck = G.char === 'duck';
+  $('hint').textContent = duck ? '轻点画面，放下鸭子' : '轻点画面，放下乌龟';
+  const hs = $('helpSize');
+  if (hs) hs.innerHTML = duck ? '上方的鸭子会不停<b>变大变小</b>，大小看翅膀张开的程度。'
+                              : '上方的乌龟会不停<b>变大变小</b>，大小看龟壳的宽度。';
+}
+document.querySelectorAll('#charSeg button').forEach(b => b.addEventListener('click', e => {
+  e.currentTarget.blur(); ensureAudio(); SFX.click(); G.char = b.dataset.k;
+  document.querySelectorAll('#charSeg button').forEach(x => x.classList.toggle('on', x === b));
+  applyCharText(); buildLadder(); updateLadder(); savePrefs();
+  showTitle();
+}));
+document.querySelectorAll('#themeSeg button').forEach(b => b.addEventListener('click', e => {
+  e.currentTarget.blur(); ensureAudio(); SFX.click(); G.theme = b.dataset.t;
+  document.querySelectorAll('#themeSeg button').forEach(x => x.classList.toggle('on', x === b));
+  applyTheme(); savePrefs();
+  if (G.demo) { G.demo.sq = 0.72; G.demo.sqv = 0; setExpr(G.demo, 'happy', 0.7); }
+}));
+
+/* =========================================================
+   启动
+   ========================================================= */
+resize();
+A.setSpan(W0 * MIN_FRAC, W0 * MAX_MUL);
+loadPrefs();
+document.querySelectorAll('#charSeg button').forEach(x => x.classList.toggle('on', x.dataset.k === G.char));
+document.querySelectorAll('#diffSeg button').forEach(x => x.classList.toggle('on', x.dataset.d === G.diff));
+document.querySelectorAll('#themeSeg button').forEach(x => x.classList.toggle('on', x.dataset.t === G.theme));
+$('muteBtn').classList.toggle('is-off', AU.muted);
+$('musicBtn').classList.toggle('is-off', !AU.musicOn);
+applyTheme();
+applyCharText();
+$('diffNote').textContent = diff().note;
+showTitle();
+bestLine();
+let lastFrame = performance.now();
+function frame(t) {
+  const dt = Math.min(0.05, Math.max(0, (t - lastFrame) / 1000)); lastFrame = t;
+  try { update(dt, t); render(); } catch (err) { console.error(err); }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+// 奖池 UFO 的小动画
+setInterval(() => { const jc = $('jackArt'); if (!$('ladder').hidden || !$('ovTitle').hidden) A.ufo(jc.getContext('2d'), jc.width, jc.height, theme(), G.time); }, 140);
+// 调试钩子（仅 ?debug=1 时暴露，便于自动化截图/回归测试）
+if (location.search.indexOf('debug') >= 0) window.__dbg = { G, WH, spawn, dropNow, land, fail, startGame, startWheel, startRage, submitPendingName, finish, widthAt, showTitle, landingY, topT, baseRate, mutationMode, recordsFor, W0, MIN_FRAC, maxMul };
+})();

@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1b1230">
+<title>龟龟叠叠乐</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' stroke='%232A1B3D' stroke-width='2.6' stroke-linejoin='round'%3E%3Crect width='64' height='64' rx='14' fill='%23CFF0FF' stroke='none'/%3E%3Cpath d='M6 35C12 18 24 14 32 14s20 4 26 21z' fill='%2345B04E'/%3E%3Cpath d='M4 33c8 5 48 5 56 0 3 0 3 3 1 5-9 7-49 7-58 0-2-2-2-5 1-5z' fill='%23FFFAE8'/%3E%3Ccircle cx='13' cy='45' r='7.5' fill='%2335B348'/%3E%3Ccircle cx='51' cy='45' r='7.5' fill='%2335B348'/%3E%3Cpath d='M32 13c10 0 15 6 15 15 0 5 3 8 3 13 0 8-9 12-18 12s-18-4-18-12c0-5 3-8 3-13 0-9 5-15 15-15z' fill='%239BE07A'/%3E%3Cellipse cx='24' cy='32' rx='4.6' ry='5.4' fill='%232E2016' stroke='%23fff' stroke-width='2'/%3E%3Cellipse cx='40' cy='32' rx='4.6' ry='5.4' fill='%232E2016' stroke='%23fff' stroke-width='2'/%3E%3Cpath d='M27 43q5 5 10 0' fill='none'/%3E%3C/svg%3E">
+<style>
+{{STYLES}}
+</style>
+<style>
+{{FONTS}}
+</style>
+</head>
+<body>
+<div id="cab">
+<div id="stage">
+  <canvas id="game" aria-label="龟龟叠叠乐游戏画面"></canvas>
+
+  <!-- ============ HUD ============ -->
+  <div class="hud" id="hud">
+    <div class="hud-top">
+      <div class="wallet">
+        <div class="wal"><i>币</i><b id="coins">5</b></div>
+        <div class="wal ticket"><i>票</i><b id="tickets">0</b></div>
+      </div>
+
+      <button class="plaque" id="plaque" title="投币（C）" aria-label="投币">
+        <span class="rivet l"></span><span class="rivet r"></span>
+        <span class="plaque-txt" id="plaqueTxt">FREE PLAY</span>
+      </button>
+
+      <div class="hud-right">
+        <div class="clock" id="clock" aria-label="剩余时间">
+          <svg class="clock-body" viewBox="0 0 100 100" aria-hidden="true">
+            <g class="bell bl"><ellipse cx="20" cy="20" rx="14" ry="11" transform="rotate(-28 20 20)"/></g>
+            <g class="bell br"><ellipse cx="80" cy="20" rx="14" ry="11" transform="rotate(28 80 20)"/></g>
+            <rect class="knob" x="43" y="4" width="14" height="9" rx="4"/>
+            <path class="leg" d="M26 84 L16 96"/><path class="leg" d="M74 84 L84 96"/>
+            <circle class="case" cx="50" cy="54" r="37"/>
+            <circle class="face" cx="50" cy="54" r="29"/>
+          </svg>
+          <div class="clock-ring" id="clockRing"></div>
+          <b id="timerNum">10</b>
+        </div>
+        <div class="audio">
+          <button class="btn-s" id="musicBtn" aria-label="背景音乐" title="背景音乐（B）">♫</button>
+          <button class="btn-s" id="muteBtn" aria-label="音效" title="静音（M）">◉</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="combo" id="combo" hidden><span>连击</span><b id="comboNum">2</b></div>
+    <div id="banner" role="status"></div>
+    <div id="hint" hidden>轻点画面，放下乌龟</div>
+    <div class="difftag" id="diffTag">噩梦</div>
+  </div>
+
+  <!-- ============ 奖池 + 奖励阶梯 ============ -->
+  <div id="ladder" hidden>
+    <div class="jack" id="jackPod">
+      <canvas id="jackArt" width="264" height="208" aria-hidden="true"></canvas>
+      <div class="jack-val"><span>奖池</span><b id="pool">888</b></div>
+    </div>
+    <div class="rungs" id="rungs"></div>
+  </div>
+
+  <!-- ============ 宽度仪 ============ -->
+  <div id="meter" hidden aria-hidden="true">
+    <div class="mclip">
+      <div class="z" id="zOk"></div><div class="z" id="zPerf"></div><div class="z" id="zRed"></div>
+      <div class="mline" id="mLine"></div>
+    </div>
+    <div id="needle"><span id="needleTxt">0%</span></div>
+    <div class="meter-cap">宽度</div>
+  </div>
+
+  <!-- ============ 标题页 ============ -->
+  <div class="overlay" id="ovTitle">
+    <div class="title-panel">
+      <header class="brand">
+        <div class="marquee">
+          <span class="bulbs" aria-hidden="true"></span>
+          <h1 class="title">龟龟叠叠乐</h1>
+          <p class="tagline">对齐大小，轻点落下</p>
+        </div>
+      </header>
+      <div class="title-spacer" aria-hidden="true"></div>
+      <section class="settings" aria-label="游戏设置">
+        <div class="setting-row">
+          <span class="lbl">角色</span>
+          <div class="seg" id="charSeg">
+            <button data-k="turtle" class="on">龟龟</button>
+            <button data-k="duck">鸭鸭</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="lbl">难度</span>
+          <div class="seg" id="diffSeg">
+            <button data-d="easy">小白</button>
+            <button data-d="normal" class="on">噩梦</button>
+            <button data-d="hard">地狱</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="lbl">乐园</span>
+          <div class="seg" id="themeSeg">
+            <button data-t="park" class="on">阳光</button>
+            <button data-t="candy">糖果</button>
+            <button data-t="night">星夜</button>
+          </div>
+        </div>
+        <p class="seg-note" id="diffNote">小白：稳定节奏，完美窗口 94%</p>
+      </section>
+      <div class="title-actions">
+        <button class="big" id="btnStart">投币开始</button>
+        <button class="big alt" id="btnHelp">玩法</button>
+        <button class="big ghost" id="btnRecords">榜单</button>
+      </div>
+      <p class="best" id="bestLine"></p>
+      <p class="credit">键盘：空格落下 · C 投币 · M 静音 · B 音乐</p>
+    </div>
+  </div>
+
+  <!-- ============ 玩法 ============ -->
+  <div class="overlay center" id="ovHelp" hidden>
+    <div class="card">
+      <h2>怎么玩</h2>
+      <ol class="steps">
+        <li><b>1</b><span id="helpSize">上方的乌龟会不停<b>变大变小</b>，大小看龟壳的宽度。</span></li>
+        <li><b>2</b><span>在<b>比下面那只略小</b>的瞬间轻点画面，它就会落下来叠上去。</span></li>
+        <li><b>3</b><span>宽度<b>超过</b>下面那只 = 压不住，整局结束；小一点永远安全。</span></li>
+        <li><b>4</b><span>越接近 100% 越完美：<b>完美</b>会累积连击、彩票加成与转盘运气。</span></li>
+        <li><b>5</b><span>叠到第 5 只会进入<b>龟龟狂暴</b>；叠满 10 只就能抽<b>幸运转盘</b>抢奖池。</span></li>
+        <li><b>6</b><span>通关后写下名字，按用时登上对应难度的长期榜单。</span></li>
+      </ol>
+      <p class="tip">每只限时 10 秒。噩梦第 7 只、地狱第 5 只开始持续加速；地狱末段还会乱速与变异闪烁。</p>
+      <div class="row"><button class="big alt" id="btnHelpClose">明白了</button></div>
+    </div>
+  </div>
+
+  <!-- ============ 榜单 ============ -->
+  <div class="overlay center" id="ovRecords" hidden>
+    <div class="card wide leader-card">
+      <div class="hell-sparks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="board-head">
+        <span class="board-kicker" id="recKicker">TURTLE LEAGUE</span>
+        <h2 id="recTitle">通关榜</h2>
+        <div id="recBest" class="note"></div>
+      </div>
+      <div class="seg dark rec-seg" id="recDiffSeg">
+        <button data-d="easy">小白</button>
+        <button data-d="normal" class="on">噩梦</button>
+        <button data-d="hard">地狱</button>
+      </div>
+      <div class="table-wrap leader-table">
+        <table aria-label="通关排行榜">
+          <thead><tr><th>名次</th><th>玩家</th><th>用时</th><th>完美</th><th>奖励</th></tr></thead>
+          <tbody id="recRows"></tbody>
+        </table>
+        <div id="recEmpty" class="empty-board" hidden>
+          <span class="empty-medal" aria-hidden="true">?</span>
+          <b>榜单还是空的</b>
+          <small>通关并留下名字，成为第一位守榜人。</small>
+        </div>
+      </div>
+      <div class="row board-actions">
+        <button class="big" id="btnRecAgain">再战一局</button>
+        <button class="big alt" id="btnRecClose">返回乐园</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 通关留名 ============ -->
+  <div class="overlay center" id="ovName" hidden>
+    <div class="card name-card">
+      <span class="name-kicker">STAGE CLEAR</span>
+      <h2>登上<span id="nameDiff">噩梦</span>榜</h2>
+      <div class="run-stamp" id="nameSummary"></div>
+      <label class="name-field" for="playerNameInput">
+        <span>玩家名字</span>
+        <input id="playerNameInput" type="text" maxlength="12" autocomplete="nickname" enterkeyhint="done" placeholder="输入 1–12 个字符">
+      </label>
+      <p class="name-error" id="nameError" role="alert" hidden>先写下名字，才能登上榜单。</p>
+      <button class="big name-submit" id="btnSubmitName">写下名字，登上榜单</button>
+      <p class="tip">同一难度按通关用时排名，再比较完美次数与奖励；龟龟和鸭鸭共用榜单。</p>
+    </div>
+  </div>
+
+  <!-- ============ 狂暴提示 ============ -->
+  <div id="rageFx" aria-live="polite" aria-atomic="true" hidden>
+    <div class="rage-burst" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div class="rage-copy">
+      <span>5TH LAYER BREAK</span>
+      <b>龟龟狂暴了！</b>
+      <small>速度失控 · 继续冲顶</small>
+    </div>
+  </div>
+
+  <!-- ============ 转盘 ============ -->
+  <div class="overlay center" id="ovWheel" hidden>
+    <div class="card wheel-card">
+      <h2 id="wheelTitle">通关啦！</h2>
+      <p id="wheelText">轻点转盘停下</p>
+      <div id="luckRow"></div>
+      <canvas id="wheel" width="340" height="340" aria-label="幸运转盘"></canvas>
+    </div>
+  </div>
+
+  <!-- ============ 结算 ============ -->
+  <div class="overlay center" id="ovResult" hidden>
+    <div class="card">
+      <h2 id="rTitle">翻车了</h2>
+      <div class="earn"><b id="rEarn">+0</b><span>彩票</span></div>
+      <p id="rDetail"></p>
+      <p class="tip" id="rTip"></p>
+      <div class="row">
+        <button class="big" id="btnAgain">再来一局</button>
+        <button class="big alt" id="btnHome">回乐园</button>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+<script>
+{{ART}}
+</script>
+<script>
+{{GAME}}
+</script>
+</body>
+</html>
