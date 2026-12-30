@@ -26,7 +26,7 @@ async def real(p):
     """不用调试钩子：看屏幕上的宽度百分比，用真实触摸 / 鼠标 / 空格落子"""
     for name, size, kw in (('手机触摸', (390, 844), {'has_touch': True, 'device_scale_factor': 2}), ('电脑鼠标', (1366, 680), {}), ('电脑空格键', (1366, 680), {})):
         b, g, L = await page(p, size, **kw)
-        await g.goto(URL); await g.wait_for_timeout(700)
+        await g.goto(URL + '?offline=1'); await g.wait_for_timeout(700)
         await (g.tap('#btnStart') if 'has_touch' in kw else g.click('#btnStart'))
         box = await g.locator('#game').bounding_box(); x, y = box['x'] + box['width'] * .5, box['y'] + box['height'] * .62; done = 0
         for k in range(4):

@@ -31,6 +31,9 @@
 - 能量值等于 10 只乌龟覆盖率百分比的加和：10 只都是 100% 为 1000 能量，一只 80%、其余 100% 为 980 能量
 - 全服榜先按能量从高到低排名，能量相同时再比较通关用时；前三名显示金、银、铜乌龟奖牌
 - 全服榜保存在 Azure Table Storage，所有玩家共享且长期保留；彩票和设置仍保存在浏览器本地
+- 正式榜采用服务器开局凭证、逐层操作回执与十层回放验证；客户端不提交能量、覆盖率、完美次数或通关用时
+- 服务器只接受已通过回放验证的成绩，并把模拟结果与运行凭证绑定；同一局只能上榜一次
+- `/` 调试结算入口只在本地文件、`localhost` 和 `127.0.0.1` 可用，线上域名不会暴露；`?offline=1` 只进入本地练习榜
 
 ## 目录
 
@@ -51,7 +54,11 @@ src/
   fonts/          字体文件（站酷快乐体、Baloo 2）
 api/
   src/functions/leaderboard.js  全服榜查询与提交接口
-  src/lib/ranking.js            能量计算、校验与排名规则
+  src/functions/runs.js         开局、逐层操作与通关回放接口
+  src/lib/gameplay.js           服务器端难度、随机轨迹与十层回放
+  src/lib/ranking.js            能量计算与排名规则
+  src/lib/security.js           凭证哈希、设备绑定与 CORS
+  src/lib/tables.js             Azure Table Storage 连接
   test/                           API 单元测试
 ```
 
@@ -72,7 +79,7 @@ playwright install chromium
 python3 src/tests.py             # 不带参数 = 全跑
                                  # 也可以只跑某几项：real / flow / records / preview / fps
                                  # 换浏览器：BROWSER=firefox 或 BROWSER=webkit
-npm test --prefix api            # 榜单 API 的能量与排名规则测试
+npm test --prefix api            # 服务器回放、能量与排名规则测试
 ```
 
 ## 字体与许可
@@ -83,4 +90,5 @@ npm test --prefix api            # 榜单 API 的能量与排名规则测试
 ## 存档键名
 
 `mengshou_stack_prefs_v1`（设置、彩票）继续保存在浏览器本地。
-`mengshou_stack_records_v1` 只用于 `?offline=1` 的本地测试模式；正式站点使用 Azure Table Storage 的 `leaderboard` 表。
+`mengshou_stack_records_v1` 只用于 `?offline=1` 的本地测试模式；正式站点使用 Azure Table Storage 的
+`leaderboard` 表和临时 `leaderboardruns` 校验表。

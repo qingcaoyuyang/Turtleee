@@ -65,6 +65,7 @@ const REC_KEY = 'mengshou_stack_records_v1';
 const PREF_KEY = 'mengshou_stack_prefs_v1';
 const RECORD_VERSION = 3;
 const LEADERBOARD_API = 'https://turtleee-api.azurewebsites.net/api/leaderboard';
+const RUNS_API = 'https://turtleee-api.azurewebsites.net/api/runs';
 const OFFLINE_BOARD = location.search.indexOf('offline') >= 0;
 const BOARD_KEYS = ['easy', 'normal', 'hard'];
 
@@ -79,8 +80,10 @@ const G = {
   },
   boardMine: {}, submittingName: false,
   stack: [], active: null, falling: null, demo: null, demoPhase: 0, demoK: 0,
-  layer: 0, phase: 0, aimT: 0, lastUpdate: 0, perfects: 0, combo: 0, bestCombo: 0, runMs: 0, pendingRun: null,
+  layer: 0, phase: 0, aimT: 0, aimTimeMs: 0, lastUpdate: 0, perfects: 0, combo: 0, bestCombo: 0, runMs: 0, pendingRun: null,
   coverages: [],
+  playToken: 0, runSession: null, runSessionPromise: null, runInputs: [], runQueue: Promise.resolve(),
+  runRequestError: null, rankedEligible: false, verifiedRun: null, verifiedRunPromise: null, runVerificationError: null,
   chaosRate: 1, chaosTarget: 1, chaosLeft: 0, chaosBeat: 0,
   cam: CAM0, camT: CAM0, shake: 0, flash: 0, beatFlash: 0, time: 0, resultReady: false,
   particles: [], popups: [], rings: [], confetti: [], timers: []
@@ -103,6 +106,37 @@ function shapeS(mode, p) {
   return Math.pow(s, 1.7);
 }
 function widthAt(p) { const lo = W0 * MIN_FRAC, hi = W0 * maxMul(); return lo + (hi - lo) * shapeS(cfg().mode, frac(p)); }
+const CHAOS_LAMBDA = 0.018;
+function chaosPhaseAt(ms, chaos) {
+  if (!chaos || !Array.isArray(chaos.intervals) || !chaos.intervals.length) return ms * 0.68;
+  let elapsed = Math.max(0, ms), phase = 0;
+  for (const interval of chaos.intervals) {
+    if (elapsed <= interval.startMs) break;
+    const duration = Math.min(elapsed, interval.endMs) - interval.startMs;
+    if (duration <= 0) continue;
+    const decay = Math.exp(-CHAOS_LAMBDA * duration);
+    phase += interval.targetRate * duration + (interval.fromRate - interval.targetRate) * (1 - decay) / CHAOS_LAMBDA;
+    if (elapsed <= interval.endMs) return phase;
+  }
+  const last = chaos.intervals[chaos.intervals.length - 1];
+  if (elapsed > last.endMs) phase += (elapsed - last.endMs) * last.targetRate;
+  return phase;
+}
+function mutationAtAimTime(ms, mutation) {
+  const steps = mutation && Array.isArray(mutation.steps) ? mutation.steps : [];
+  for (let index = 0; index < steps.length; index++) {
+    if (ms < steps[index].untilMs) return { index, factor: steps[index].factor };
+  }
+  const last = steps[steps.length - 1];
+  return { index: Math.max(0, steps.length - 1), factor: last ? last.factor : 1.02 };
+}
+function phaseAtAimTime(ms) {
+  const challenge = G.runSession && G.runSession.challenge;
+  if (G.diff === 'hard' && G.layer === MAX_LAYER - 2 && challenge && challenge.chaos) {
+    return chaosPhaseAt(ms, challenge.chaos);
+  }
+  return ms * baseRate();
+}
 function mkChar(w, tier) {
   return { w, x: 0, y: 0, tier, kind: G.char, sq: 1, sqv: 0, rot: 0, expr: 'idle', exprT: 0, blink: 0, blinkNext: 1 + Math.random() * 3, look: 0, paddle: 0, sweat: 0, risk: 0, riskTarget: 0 };
 }
@@ -355,6 +389,53 @@ async function readApiResponse(response) {
   if (!response.ok || !data || data.ok === false) throw new Error((data && data.error) || '全服榜单暂时无法连接');
   return data;
 }
+async function postApi(url, payload) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    cache: 'no-store'
+  });
+  return readApiResponse(response);
+}
+async function startVerifiedRun() {
+  return postApi(RUNS_API + '/start', { difficulty: G.diff, char: G.char, theme: G.theme });
+}
+function queueRunCheckpoint(layer, aimMs) {
+  if (OFFLINE_BOARD || !G.runSession) return;
+  const session = G.runSession, playToken = G.playToken;
+  G.runQueue = G.runQueue.then(async () => {
+    if (G.runRequestError) return;
+    await postApi(RUNS_API + '/checkpoint', {
+      runId: session.runId,
+      token: session.token,
+      layer,
+      aimMs
+    });
+  }).catch(error => {
+    if (G.playToken === playToken && !G.runRequestError) G.runRequestError = error;
+  });
+}
+function beginRunVerification() {
+  if (OFFLINE_BOARD) return;
+  const session = G.runSession, playToken = G.playToken;
+  if (!session) {
+    G.verifiedRunPromise = Promise.reject(new Error('本局没有服务器开局凭证，无法上榜'));
+    G.verifiedRunPromise.catch(error => { if (G.playToken === playToken) G.runVerificationError = error; });
+    return;
+  }
+  G.verifiedRunPromise = (async () => {
+    await G.runQueue;
+    if (G.runRequestError) throw G.runRequestError;
+    if (G.playToken !== playToken) throw new Error('游戏状态已经改变');
+    const data = await postApi(RUNS_API + '/verify', { runId: session.runId, token: session.token });
+    if (G.playToken === playToken) G.verifiedRun = data;
+    return data;
+  })();
+  G.verifiedRunPromise.catch(error => {
+    if (G.playToken === playToken && !G.runVerificationError) G.runVerificationError = error;
+  });
+}
 async function loadBoard(d, force) {
   const state = G.boards[d];
   if (OFFLINE_BOARD) {
@@ -393,20 +474,8 @@ async function persistLeaderboardRecord(record) {
     state.records = ranked.slice(0, 50); state.total = ranked.length; state.loaded = true; state.loading = false; state.error = '';
     return { records: state.records, total: state.total, rank: mine.rank, submitted: mine };
   }
-  const response = await fetch(LEADERBOARD_API, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      difficulty: record.diff,
-      name: record.name,
-      coverages: record.coverages,
-      perfects: record.perfects,
-      runMs: record.runMs,
-      char: record.char,
-      theme: record.theme
-    })
-  });
-  const data = await readApiResponse(response);
+  if (!record.runId || !record.token) throw new Error('本局没有通过服务器通关校验，不能上榜');
+  const data = await postApi(LEADERBOARD_API, { runId: record.runId, token: record.token, name: record.name });
   const state = G.boards[record.diff];
   state.records = Array.isArray(data.records) ? data.records : [];
   state.total = Number(data.total) || state.records.length;
@@ -557,13 +626,26 @@ function startGame() {
   ensureAudio();
   if (G.coins <= 0) { G.coins = 1; banner('免费投币 +1，开玩！'); }
   G.coins--; G.pool += 12; bumpPool();
+  const playToken = ++G.playToken;
   $('stage').classList.remove('is-raging'); $('rageFx').hidden = true; $('rageFx').classList.remove('show');
   showOnly(null); $('ladder').hidden = false; $('hint').hidden = true; $('meter').hidden = true;
   const b = mkChar(W0, 0); b.landY = 0; b.y = -430; b.vy = -60; b.sq = 1.06;
   G.stack = [b]; G.layer = 0; G.perfects = 0; G.combo = 0; G.bestCombo = 0; G.runMs = 0; G.coverages = [];
+  G.aimTimeMs = 0; G.runSession = null; G.runSessionPromise = null; G.runInputs = []; G.runQueue = Promise.resolve();
+  G.runRequestError = null; G.rankedEligible = OFFLINE_BOARD; G.verifiedRun = null; G.verifiedRunPromise = null; G.runVerificationError = null;
   G.active = null; G.falling = null; G.demo = null; G.timers = []; G.pendingRun = null; G.highlightRecordId = '';
   G.chaosRate = 1; G.chaosTarget = 1; G.chaosLeft = 0; G.chaosBeat = 0;
   G.camT = CAM0; G.cam = CAM0; G.state = 'intro'; MU.silentUntil = 0;
+  if (!OFFLINE_BOARD) {
+    G.runSessionPromise = startVerifiedRun().then(session => {
+      if (G.playToken === playToken) G.runSession = session;
+      return session;
+    }).catch(error => {
+      if (G.playToken === playToken && !G.runRequestError) G.runRequestError = error;
+      return null;
+    });
+    banner('正在领取服务器开局凭证…', 1.1);
+  }
   A.clearSprites();
   buildLadder(); updateHUD(); updateLadder(); updateTimer(10); SFX.coin(); savePrefs();
 }
@@ -572,20 +654,40 @@ function finishIntro() {
   const b = G.stack[0]; b.y = b.landY; b.sq = 0.74; b.sqv = 0; dust(b);
   G.shake = Math.max(G.shake, 0.12); SFX.land(0); G.state = 'ready'; $('hint').hidden = false;
   setExpr(b, 'happy', 0.9);
-  after(0.32, spawn);
+  after(0.32, spawnWhenReady);
+}
+function spawnWhenReady() {
+  if (G.state !== 'ready') return;
+  if (OFFLINE_BOARD) { G.rankedEligible = true; spawn(); return; }
+  const playToken = G.playToken;
+  Promise.resolve(G.runSessionPromise).then(session => {
+    if (G.playToken !== playToken || G.state !== 'ready') return;
+    if (!session) {
+      G.rankedEligible = false;
+      banner('榜单校验暂不可用，本局仅供练习', 1.8);
+      spawn();
+      return;
+    }
+    G.runSession = session;
+    G.rankedEligible = true;
+    spawn();
+  });
 }
 const MUTATION_SIZES = [0.38, 0.54, 0.72, 0.90, 1.02];
+function applyMutationState(a, state, animate) {
+  a.mutIndex = state.index;
+  a.mutW = W0 * state.factor;
+  if (!animate) return;
+  a.mutFlash = 0.22;
+  setExpr(a, 'shock', 0.16); a.paddle = 1.15 + Math.random() * 0.55;
+  for (let i = 0; i < 5; i++) sparkle(a);
+  G.flash = Math.max(G.flash, 0.045);
+}
 function setMutation(a, animate) {
   const choices = MUTATION_SIZES.map((s, i) => i).filter(i => i !== a.mutIndex);
-  a.mutIndex = choices[Math.floor(Math.random() * choices.length)];
-  a.mutW = W0 * MUTATION_SIZES[a.mutIndex];
+  const index = choices[Math.floor(Math.random() * choices.length)];
+  applyMutationState(a, { index, factor: MUTATION_SIZES[index] }, animate);
   a.mutNext = 0.16 + Math.random() * 0.58;
-  a.mutFlash = 0.22;
-  if (animate) {
-    setExpr(a, 'shock', 0.16); a.paddle = 1.15 + Math.random() * 0.55;
-    for (let i = 0; i < 5; i++) sparkle(a);
-    G.flash = Math.max(G.flash, 0.045);
-  }
 }
 function updateChaos(dt) {
   if (!(G.diff === 'hard' && G.layer === MAX_LAYER - 2)) {
@@ -607,10 +709,16 @@ function spawn() {
   const L = cfg(), D = diff();
   const a = mkChar(W0 * MIN_FRAC, G.layer + 1);
   a.hoverY = stackTopY() - HOVER; a.y = a.hoverY - 420; a.spawnT = 0; a.ready = false; a.look = 0; a.paddle = 1;
-  G.active = a; G.phase = 0; G.lastUpdate = performance.now(); G.aimT = 0;
+  G.active = a; G.phase = 0; G.lastUpdate = performance.now(); G.aimT = 0; G.aimTimeMs = 0;
   if (mutationMode()) {
-    a.mutIndex = Math.floor(Math.random() * MUTATION_SIZES.length);
-    a.mutW = W0 * MUTATION_SIZES[a.mutIndex]; a.mutNext = 0.28 + Math.random() * 0.42; a.mutFlash = 0;
+    if (G.runSession && G.runSession.challenge && G.runSession.challenge.mutation) {
+      applyMutationState(a, mutationAtAimTime(0, G.runSession.challenge.mutation), false);
+      a.mutNext = 1e9;
+    } else {
+      a.mutIndex = Math.floor(Math.random() * MUTATION_SIZES.length);
+      a.mutW = W0 * MUTATION_SIZES[a.mutIndex]; a.mutNext = 0.28 + Math.random() * 0.42;
+    }
+    a.mutFlash = 0;
     a.w = a.mutW; a.expr = 'shock'; a.exprT = 0.42; a.paddle = 1.35;
   }
   if (G.diff === 'hard' && G.layer === MAX_LAYER - 2) {
@@ -643,7 +751,20 @@ function dropNow(ts) {
   const extra = clamp(t - G.lastUpdate, -60, 60);
   const chaos = G.diff === 'hard' && G.layer === MAX_LAYER - 2 ? G.chaosRate : 1;
   const p = G.phase + extra * baseRate() * chaos;
-  let w = mutationMode() ? a.mutW : widthAt(p);
+  const sampleMs = Math.round(Math.max(0, G.aimTimeMs + extra));
+  let w;
+  if (G.runSession && G.rankedEligible) {
+    w = mutationMode()
+      ? W0 * mutationAtAimTime(sampleMs, G.runSession.challenge && G.runSession.challenge.mutation).factor
+      : widthAt(phaseAtAimTime(sampleMs));
+  } else {
+    w = mutationMode() ? a.mutW : widthAt(p);
+  }
+  if (!OFFLINE_BOARD && G.runSession && G.rankedEligible) {
+    const aimMs = Math.round(clamp(sampleMs, 0, 10250));
+    G.runInputs[G.layer] = aimMs;
+    queueRunCheckpoint(G.layer, aimMs);
+  }
   let r = w / below.w, perfect = false;
   if (r > 1 && r <= OVER_TOL) { w = below.w; r = 1; }
   if (r <= 1 && r >= D.perfect) { perfect = true; w = Math.max(w, 0.975 * below.w); r = w / below.w; }
@@ -677,7 +798,7 @@ function land() {
   G.shake = Math.max(G.shake, 0.13);
   G.state = 'settle'; $('meter').hidden = true; updateLadder(); updateHUD();
   if (G.layer === 5) after(0.62, startRage);
-  else if (G.layer >= MAX_LAYER) after(0.8, startWheel);
+  else if (G.layer >= MAX_LAYER) { beginRunVerification(); after(0.8, startWheel); }
   else after(0.44, spawn);
 }
 function fail() {
@@ -814,6 +935,62 @@ function countUp(n) {
     if (k < 1) requestAnimationFrame(tick); else el.textContent = '+' + n;
   })(t0);
 }
+function paintNameSummary(energy, perfects, earned) {
+  const stamp = $('nameSummary'); stamp.replaceChildren();
+  [['能量值', energy + ' 能量'], ['完美次数', perfects + '/' + MAX_LAYER], ['本局奖励', '+' + earned + ' 票']].forEach(([label, value]) => {
+    const cell = document.createElement('div'), small = document.createElement('small'), b = document.createElement('b');
+    small.textContent = label; b.textContent = value; cell.append(small, b); stamp.appendChild(cell);
+  });
+}
+async function waitForVerifiedRun(playToken) {
+  const button = $('btnSubmitName');
+  try {
+    const result = await G.verifiedRunPromise;
+    if (G.playToken !== playToken || G.state !== 'name' || !G.pendingRun) return;
+    const pending = G.pendingRun;
+    Object.assign(pending, {
+      verified: true, runId: result.runId, token: G.runSession && G.runSession.token,
+      diff: result.difficulty, char: result.char, theme: result.theme,
+      coverages: result.coverages, energy: result.energy, perfects: result.perfects,
+      bestCombo: result.bestCombo, runMs: result.runMs
+    });
+    paintNameSummary(pending.energy, pending.perfects, pending.earned);
+    $('nameError').hidden = true;
+    button.disabled = false; button.textContent = '写下名字，登上榜单';
+  } catch (error) {
+    if (G.playToken !== playToken || G.state !== 'name' || !G.pendingRun) return;
+    G.pendingRun.verified = false; G.pendingRun.awaitingVerification = false;
+    $('nameError').textContent = '本局成绩未通过服务器校验：' + ((error && error.message) || '请重新开始');
+    $('nameError').hidden = false;
+    button.disabled = true; button.textContent = '本局无法上榜';
+  }
+}
+function openNameForm(placed, earned, val, title) {
+  const coverages = G.coverages.slice(0, MAX_LAYER).map(value => Math.round(value * 10000) / 10000);
+  const energy = energyFromCoverages(coverages);
+  const session = G.runSession;
+  const waiting = !OFFLINE_BOARD;
+  G.pendingRun = {
+    version: RECORD_VERSION, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+    cleared: true, diff: G.diff, theme: G.theme, char: G.char, layer: placed,
+    perfects: G.perfects, bestCombo: G.bestCombo, earned, runMs: Math.round(G.runMs), energy, coverages,
+    runId: session && session.runId, token: session && session.token,
+    verified: !waiting, awaitingVerification: waiting,
+    ts: Date.now(), createdAt: new Date().toISOString(), payout: val.amount, payoutTitle: title
+  };
+  $('nameDiff').textContent = diff().name;
+  paintNameSummary(energy, G.perfects, earned);
+  const input = $('playerNameInput'); input.value = G.playerName || '';
+  $('nameError').hidden = true; input.closest('.name-card').classList.remove('shake');
+  const button = $('btnSubmitName');
+  button.disabled = waiting;
+  button.textContent = waiting ? '正在校验本局成绩…' : '写下名字，登上榜单';
+  G.state = 'name'; G.resultReady = false;
+  showOnly('ovName'); $('hint').hidden = true; $('ladder').hidden = true; $('meter').hidden = true;
+  updateHUD(); savePrefs(); bestLine();
+  if (waiting) waitForVerifiedRun(G.playToken);
+  after(0.14, () => { try { input.focus({ preventScroll: true }); input.select(); } catch (e) { input.focus(); } });
+}
 function finish(kind, val) {
   const placed = G.layer, D = diff();
   let earned = 0, title = '', tip = '';
@@ -831,26 +1008,7 @@ function finish(kind, val) {
   const bonus = G.perfects * 5; earned += bonus;
   G.tickets += earned;
   if (kind === 'jackpot') {
-    const coverages = G.coverages.slice(0, MAX_LAYER).map(value => Math.round(value * 10000) / 10000);
-    const energy = energyFromCoverages(coverages);
-    G.pendingRun = {
-      version: RECORD_VERSION, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
-      cleared: true, diff: G.diff, theme: G.theme, char: G.char, layer: placed,
-      perfects: G.perfects, bestCombo: G.bestCombo, earned, runMs: Math.round(G.runMs), energy, coverages,
-      ts: Date.now(), createdAt: new Date().toISOString(), payout: val.amount, payoutTitle: title
-    };
-    $('nameDiff').textContent = D.name;
-    const stamp = $('nameSummary'); stamp.replaceChildren();
-    [['能量值', energy + ' 能量'], ['完美次数', G.perfects + '/' + MAX_LAYER], ['本局奖励', '+' + earned + ' 票']].forEach(([label, value]) => {
-      const cell = document.createElement('div'), small = document.createElement('small'), b = document.createElement('b');
-      small.textContent = label; b.textContent = value; cell.append(small, b); stamp.appendChild(cell);
-    });
-    const input = $('playerNameInput'); input.value = G.playerName || '';
-    $('nameError').hidden = true; $('playerNameInput').closest('.name-card').classList.remove('shake');
-    G.state = 'name'; G.resultReady = false;
-    showOnly('ovName'); $('hint').hidden = true; $('ladder').hidden = true; $('meter').hidden = true;
-    updateHUD(); savePrefs(); bestLine();
-    after(0.14, () => { try { input.focus({ preventScroll: true }); input.select(); } catch (e) { input.focus(); } });
+    openNameForm(placed, earned, val, title);
     return;
   }
   $('rTitle').textContent = title;
@@ -863,6 +1021,12 @@ function finish(kind, val) {
 }
 async function submitPendingName() {
   if (G.state !== 'name' || !G.pendingRun || G.submittingName) return;
+  if (G.pendingRun.verified !== true) {
+    if (G.pendingRun.awaitingVerification) {
+      $('nameError').textContent = '成绩仍在服务器校验，请稍候。'; $('nameError').hidden = false;
+    }
+    return;
+  }
   const input = $('playerNameInput'), name = cleanPlayerName(input.value);
   if (!name) {
     $('nameError').textContent = '先写下名字，才能登上榜单。'; $('nameError').hidden = false; const card = input.closest('.name-card');
@@ -886,7 +1050,10 @@ async function submitPendingName() {
     card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
     input.focus();
   } finally {
-    G.submittingName = false; button.disabled = false; button.textContent = '写下名字，登上榜单';
+    G.submittingName = false;
+    const canSubmit = G.pendingRun && G.pendingRun.verified === true;
+    button.disabled = !canSubmit;
+    button.textContent = canSubmit ? '写下名字，登上榜单' : (G.pendingRun && G.pendingRun.awaitingVerification ? '正在校验本局成绩…' : '本局无法上榜');
   }
 }
 
@@ -946,20 +1113,27 @@ function update(dt, tnow) {
     a.spawnT = Math.min(1, a.spawnT + dt / 0.36);
     a.y = a.hoverY - 420 * (1 - easeOutCubic(a.spawnT)) + Math.sin(G.time * 3) * 2;
     if (a.spawnT > 0.6) a.ready = true;
+    G.aimTimeMs += dt * 1000; G.aimT = G.aimTimeMs / 1000; G.lastUpdate = tnow;
     if (mutationMode()) {
-      a.mutNext -= dt; a.mutFlash = Math.max(0, (a.mutFlash || 0) - dt);
-      if (a.mutNext <= 0) setMutation(a, true);
+      a.mutFlash = Math.max(0, (a.mutFlash || 0) - dt);
+      if (G.runSession && G.runSession.challenge && G.runSession.challenge.mutation) {
+        const state = mutationAtAimTime(G.aimTimeMs, G.runSession.challenge.mutation);
+        if (state.index !== a.mutIndex) applyMutationState(a, state, true);
+      } else {
+        a.mutNext -= dt;
+        if (a.mutNext <= 0) setMutation(a, true);
+      }
       a.w = a.mutW; a.r = a.w / below.w;
       a.paddle = Math.max(1, a.paddle - dt * 1.35);
     } else {
-      updateChaos(dt); advancePhase(dt * 1000); G.lastUpdate = tnow;
+      if (G.runSession && G.rankedEligible) G.phase = phaseAtAimTime(G.aimTimeMs);
+      else { updateChaos(dt); advancePhase(dt * 1000); }
       a.w = widthAt(G.phase); a.r = a.w / below.w;
       a.expr = 'idle';
     }
     a.riskTarget = blind() ? 0 : clamp((a.r - 0.82) / 0.2, 0, 1);
     if (!mutationMode()) updateNeedle(a.r);
     if (a.tier >= 10 && Math.random() < dt * 16) sparkle(a);
-    G.aimT += dt;
     const left = 10 - G.aimT;
     updateTimer(left);
     if (left <= 3.2 && left > 0 && Math.floor(left * 2) !== Math.floor((left + dt) * 2)) SFX.tick();
@@ -1215,6 +1389,7 @@ function frame(t) {
 requestAnimationFrame(frame);
 // 奖池 UFO 的小动画
 setInterval(() => { const jc = $('jackArt'); if (!$('ladder').hidden || !$('ovTitle').hidden) A.ufo(jc.getContext('2d'), jc.width, jc.height, theme(), G.time); }, 140);
-// 调试钩子（仅 ?debug=1 时暴露，便于自动化截图/回归测试）
-if (location.search.indexOf('debug') >= 0) window.__dbg = { G, WH, spawn, dropNow, land, fail, startGame, startWheel, startRage, submitPendingName, finish, widthAt, showTitle, landingY, topT, baseRate, mutationMode, recordsFor, W0, MIN_FRAC, maxMul };
+// 自动化钩子只允许本机文件与 localhost 使用，生产域名永远不暴露。
+const localDebug = location.protocol === 'file:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '::1';
+if (localDebug && location.search.indexOf('debug') >= 0) window.__dbg = { G, WH, spawn, dropNow, land, fail, startGame, startWheel, startRage, submitPendingName, finish, widthAt, showTitle, landingY, topT, baseRate, mutationMode, recordsFor, W0, MIN_FRAC, maxMul };
 })();
