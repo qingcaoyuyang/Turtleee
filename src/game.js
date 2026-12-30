@@ -69,12 +69,18 @@ const RUNS_API = 'https://turtleee-api.azurewebsites.net/api/runs';
 const TURNSTILE_SITE_KEY = '0x4AAAAAAHI4oDBtftgnwBkv';
 const OFFLINE_BOARD = location.search.indexOf('offline') >= 0;
 const BOARD_KEYS = ['easy', 'normal', 'hard'];
+const MAX_BEHAVIOR_EVENTS = 64;
 
 /* ---------- 全局状态 ---------- */
 const G = {
   state: 'title', diff: 'normal', theme: 'park', char: 'turtle', coins: 5, tickets: 0, pool: 888, poolShow: 888,
-  records: loadRecords(), recView: 'normal', playerName: '', highlightRecordId: '', recFromRun: false,
+  records: loadRecords(), recView: 'normal', recBoard: 'main', playerName: '', highlightRecordId: '', recFromRun: false,
   boards: {
+    easy: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
+    normal: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
+    hard: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null }
+  },
+  shameBoards: {
     easy: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
     normal: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
     hard: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null }
@@ -85,6 +91,7 @@ const G = {
   coverages: [],
   playToken: 0, runSession: null, runSessionPromise: null, runInputs: [], runQueue: Promise.resolve(),
   runRequestError: null, rankedEligible: false, verifiedRun: null, verifiedRunPromise: null, runVerificationError: null,
+  behaviorStart: 0, behaviorEvents: [], behaviorLastMove: -1,
   turnstileToken: '', turnstileWidget: null,
   meterVisible: false, meterR: 1, meterBeat: 0,
   chaosRate: 1, chaosTarget: 1, chaosLeft: 0, chaosBeat: 0,
@@ -116,6 +123,36 @@ function browserSignals() {
     || Object.keys(document).some(key => key.indexOf('$cdc_') === 0)
   );
   return { webdriver: navigator.webdriver === true, automation };
+}
+function resetBehaviorCapture() {
+  G.behaviorStart = performance.now();
+  G.behaviorEvents = [];
+  G.behaviorLastMove = -1;
+}
+function recordBehaviorInput(kind, event) {
+  if (G.state !== 'aim') return;
+  if (kind === 0) {
+    if (G.behaviorEvents.length >= MAX_BEHAVIOR_EVENTS) return;
+    if (G.behaviorLastMove >= 0 && performance.now() - G.behaviorLastMove < 48) return;
+    G.behaviorLastMove = performance.now();
+  } else if (G.behaviorEvents.length >= MAX_BEHAVIOR_EVENTS - 1) {
+    G.behaviorEvents.shift();
+  }
+  const rect = cv.getBoundingClientRect();
+  const x = rect.width > 0 ? (Number(event.clientX || 0) - rect.left) / rect.width : 0;
+  const y = rect.height > 0 ? (Number(event.clientY || 0) - rect.top) / rect.height : 0;
+  const pointerType = event.pointerType === 'touch' ? 1
+    : event.pointerType === 'pen' ? 2
+      : kind === 2 ? 3 : 0;
+  G.behaviorEvents.push([
+    Math.max(0, Math.round(performance.now() - G.behaviorStart)),
+    kind,
+    Math.round(clamp(x, -0.2, 1.2) * 10000) / 10000,
+    Math.round(clamp(y, -0.2, 1.2) * 10000) / 10000,
+    Math.round(clamp(Number(event.pressure) || 0, 0, 1) * 100) / 100,
+    pointerType,
+    event.isTrusted ? 1 : 0
+  ]);
 }
 function shapeS(mode, p) {
   if (mode === 'linear') return p < 0.5 ? p * 2 : (1 - p) * 2;
@@ -394,6 +431,12 @@ function rankRecordList(records) {
 function recordsFor(d) {
   return G.boards[d] ? G.boards[d].records.slice() : [];
 }
+function boardState(d, board = G.recBoard) {
+  return (board === 'infamous' ? G.shameBoards : G.boards)[d];
+}
+function boardMineKey(d, board) {
+  return board + ':' + d;
+}
 function localBoardRecords(d) {
   return rankRecordList(G.records.filter(r =>
     r && r.version === RECORD_VERSION && r.cleared === true && r.diff === d && Number.isFinite(r.energy)));
@@ -490,13 +533,15 @@ function beginHumanVerification() {
 function queueRunCheckpoint(layer, aimMs) {
   if (OFFLINE_BOARD || !G.runSession) return;
   const session = G.runSession, playToken = G.playToken;
+  const telemetry = G.behaviorEvents.map(event => event.slice());
   G.runQueue = G.runQueue.then(async () => {
     if (G.runRequestError) return;
     await postApi(RUNS_API + '/checkpoint', {
       runId: session.runId,
       token: session.token,
       layer,
-      aimMs
+      aimMs,
+      telemetry
     });
   }).catch(error => {
     if (G.playToken === playToken && !G.runRequestError) G.runRequestError = error;
@@ -522,11 +567,12 @@ function beginRunVerification() {
     if (G.playToken === playToken && !G.runVerificationError) G.runVerificationError = error;
   });
 }
-async function loadBoard(d, force) {
-  const state = G.boards[d];
+async function loadBoard(d, force, board = 'main') {
+  const state = boardState(d, board);
   if (OFFLINE_BOARD) {
-    state.records = localBoardRecords(d).slice(0, 50);
-    state.total = localBoardRecords(d).length;
+    const local = board === 'infamous' ? [] : localBoardRecords(d);
+    state.records = local.slice(0, 50);
+    state.total = local.length;
     state.loaded = true; state.loading = false; state.error = '';
     return state;
   }
@@ -535,8 +581,12 @@ async function loadBoard(d, force) {
   state.loading = true; state.error = '';
   state.promise = (async () => {
     try {
-      const response = await fetch(LEADERBOARD_API + '?difficulty=' + encodeURIComponent(d), { cache: 'no-store' });
+      const response = await fetch(
+        LEADERBOARD_API + '?difficulty=' + encodeURIComponent(d) + '&board=' + encodeURIComponent(board),
+        { cache: 'no-store' }
+      );
       const data = await readApiResponse(response);
+      state.board = data.board || board;
       state.records = Array.isArray(data.records) ? data.records : [];
       state.total = Number(data.total) || state.records.length;
       state.loaded = true;
@@ -556,9 +606,9 @@ async function persistLeaderboardRecord(record) {
     saveLocalRecord(record);
     const ranked = localBoardRecords(record.diff);
     const mine = ranked.find(item => item.id === record.id);
-    const state = G.boards[record.diff];
+    const state = boardState(record.diff, 'main');
     state.records = ranked.slice(0, 50); state.total = ranked.length; state.loaded = true; state.loading = false; state.error = '';
-    return { records: state.records, total: state.total, rank: mine.rank, submitted: mine };
+    return { board: 'main', records: state.records, total: state.total, rank: mine.rank, submitted: mine };
   }
   if (!record.runId || !record.token) throw new Error('本局没有通过服务器通关校验，不能上榜');
   const data = await postApi(LEADERBOARD_API, {
@@ -567,10 +617,13 @@ async function persistLeaderboardRecord(record) {
     name: record.name,
     turnstileToken: G.turnstileToken
   });
-  const state = G.boards[record.diff];
+  const board = data.board === 'infamous' ? 'infamous' : 'main';
+  const state = boardState(record.diff, board);
+  state.board = board;
   state.records = Array.isArray(data.records) ? data.records : [];
   state.total = Number(data.total) || state.records.length;
   state.loaded = true; state.loading = false; state.error = '';
+  data.board = board;
   return data;
 }
 async function bestLine() {
@@ -618,20 +671,29 @@ function medalSvg(rank) {
     + crown + '</svg>';
 }
 function renderRecords() {
-  const state = G.boards[G.recView], rows = $('recRows');
+  const shame = G.recBoard === 'infamous';
+  const state = boardState(G.recView, G.recBoard), rows = $('recRows');
   const list = state.records.slice();
-  const mine = G.boardMine[G.recView];
+  const mine = G.boardMine[boardMineKey(G.recView, G.recBoard)];
   if (mine && !list.some(record => record.id === mine.id)) list.push(mine);
   const empty = $('recEmpty'), retry = $('btnRecRetry');
   const board = $('ovRecords');
-  board.classList.remove('board-easy', 'board-normal', 'board-hard');
+  board.classList.remove('board-easy', 'board-normal', 'board-hard', 'is-infamous');
   board.classList.add('board-' + G.recView);
+  board.classList.toggle('is-infamous', shame);
   rows.innerHTML = '';
-  $('recKicker').textContent = G.recView === 'hard' ? 'HELL ARCHIVE · 10F CLEAR' : G.recView === 'normal' ? 'NIGHTMARE LEAGUE · 10F CLEAR' : 'ROOKIE LEAGUE · 10F CLEAR';
-  $('recTitle').textContent = DIFFS[G.recView].name + '通关榜';
+  $('recKicker').textContent = shame
+    ? 'WALL OF SHAME · BEHAVIOR ISOLATION'
+    : G.recView === 'hard' ? 'HELL ARCHIVE · 10F CLEAR' : G.recView === 'normal' ? 'NIGHTMARE LEAGUE · 10F CLEAR' : 'ROOKIE LEAGUE · 10F CLEAR';
+  $('recTitle').textContent = DIFFS[G.recView].name + (shame ? ' · 外挂耻辱榜' : '通关榜');
+  $('shameNotice').hidden = !shame;
+  $('recHeader4').textContent = shame ? '隔离原因' : '完美';
+  $('recHeader5').textContent = '用时';
   if (state.loading || (!state.loaded && !state.error)) {
-    $('recBest').textContent = '正在连接全服榜…';
-    empty.hidden = false; $('recEmptyTitle').textContent = '正在读取全服榜单'; $('recEmptyText').textContent = '所有玩家的成绩都保存在 Azure 云端'; $('recEmptyIcon').textContent = '…'; retry.hidden = true;
+    $('recBest').textContent = shame ? '正在读取行为隔离记录…' : '正在连接全服榜…';
+    empty.hidden = false; $('recEmptyTitle').textContent = shame ? '正在读取耻辱榜' : '正在读取全服榜单';
+    $('recEmptyText').textContent = shame ? '高置信机械自动化成绩会由服务器自动归入这里' : '所有玩家的成绩都保存在 Azure 云端';
+    $('recEmptyIcon').textContent = '…'; retry.hidden = true;
     return;
   }
   if (state.error) {
@@ -640,18 +702,22 @@ function renderRecords() {
     return;
   }
   empty.hidden = list.length > 0; retry.hidden = true;
-  $('recEmptyTitle').textContent = '榜单还是空的'; $('recEmptyText').textContent = '通关并留下名字，成为第一位守榜人。'; $('recEmptyIcon').textContent = '?';
+  $('recEmptyTitle').textContent = shame ? '耻辱榜暂时无人' : '榜单还是空的';
+  $('recEmptyText').textContent = shame ? '目前没有成绩达到高置信外挂隔离标准。' : '通关并留下名字，成为第一位守榜人。';
+  $('recEmptyIcon').textContent = shame ? '✓' : '?';
   const mineIndex = G.highlightRecordId ? list.findIndex(r => r.id === G.highlightRecordId) : -1;
   $('recBest').textContent = list.length
-    ? ('全服共 ' + state.total + ' 位守榜人 · 能量越高排名越高' + (mineIndex >= 0 ? ' · 你的新成绩第 ' + (list[mineIndex].rank || mineIndex + 1) + ' 名' : ''))
-    : '还没有人留下名字';
+    ? (shame
+      ? ('已隔离 ' + state.total + ' 条成绩 · 该榜不提供任何排位奖励' + (mineIndex >= 0 ? ' · 你的成绩已归入第 ' + (list[mineIndex].rank || mineIndex + 1) + ' 名' : ''))
+      : ('全服共 ' + state.total + ' 位守榜人 · 能量越高排名越高' + (mineIndex >= 0 ? ' · 你的新成绩第 ' + (list[mineIndex].rank || mineIndex + 1) + ' 名' : '')))
+    : (shame ? '当前没有达到隔离标准的行为样本' : '还没有人留下名字');
   list.forEach((r, i) => {
     const rankNo = r.rank || i + 1;
     const tr = document.createElement('tr');
-    tr.className = (rankNo === 1 ? 'podium gold' : rankNo === 2 ? 'podium silver' : rankNo === 3 ? 'podium bronze' : '');
+    tr.className = shame ? '' : (rankNo === 1 ? 'podium gold' : rankNo === 2 ? 'podium silver' : rankNo === 3 ? 'podium bronze' : '');
     if (r.id && r.id === G.highlightRecordId) tr.classList.add('mine');
     const rank = document.createElement('td');
-    if (rankNo <= 3) {
+    if (!shame && rankNo <= 3) {
       const medal = document.createElement('span'); medal.className = 'medal-logo'; medal.innerHTML = medalSvg(rankNo - 1);
       rank.appendChild(medal);
     } else {
@@ -661,16 +727,25 @@ function renderRecords() {
     if (r.id && r.id === G.highlightRecordId) { const mark = document.createElement('span'); mark.className = 'new-mark'; mark.textContent = '新'; name.appendChild(mark); }
     const energy = document.createElement('td'); energy.className = 'energy-cell'; energy.textContent = r.energy;
     const time = document.createElement('td'); time.className = 'time-cell'; time.textContent = fmtRun(r.runMs);
-    const perfect = document.createElement('td'); perfect.textContent = r.perfects + '/' + MAX_LAYER;
-    tr.append(rank, name, energy, perfect, time);
+    const fourth = document.createElement('td');
+    if (shame) {
+      fourth.className = 'shame-reason';
+      const reasons = Array.isArray(r.reasons) && r.reasons.length ? r.reasons : ['多信号自动化行为隔离'];
+      fourth.textContent = reasons.slice(0, 2).join('；') + (reasons.length > 2 ? '（共 ' + reasons.length + ' 项）' : '');
+    } else {
+      fourth.textContent = r.perfects + '/' + MAX_LAYER;
+    }
+    tr.append(rank, name, energy, fourth, time);
     rows.appendChild(tr);
   });
 }
-function selectBoard(d, force) {
+function selectBoard(d, force, board = G.recBoard) {
   G.recView = d;
+  G.recBoard = board === 'infamous' ? 'infamous' : 'main';
   document.querySelectorAll('#recDiffSeg button').forEach(button => button.classList.toggle('on', button.dataset.d === d));
+  document.querySelectorAll('#recBoardSeg button').forEach(button => button.classList.toggle('on', button.dataset.b === G.recBoard));
   renderRecords(); showOnly('ovRecords');
-  const pending = loadBoard(d, force);
+  const pending = loadBoard(d, force, G.recBoard);
   renderRecords();
   return pending.then(() => {
     if (G.recView === d) renderRecords();
@@ -799,6 +874,7 @@ function updateChaos(dt) {
 }
 function spawn() {
   const L = cfg(), D = diff();
+  resetBehaviorCapture();
   const a = mkChar(W0 * MIN_FRAC, G.layer + 1);
   a.hoverY = stackTopY() - HOVER; a.y = a.hoverY - 420; a.spawnT = 0; a.ready = false; a.look = 0; a.paddle = 1;
   G.active = a; G.phase = 0; G.lastUpdate = performance.now(); G.aimT = 0; G.aimTimeMs = 0;
@@ -1155,9 +1231,12 @@ async function submitPendingName() {
     const record = Object.assign({}, G.pendingRun, { version: RECORD_VERSION, name, ts: Date.now(), createdAt: G.pendingRun.createdAt || new Date().toISOString() });
     const data = await persistLeaderboardRecord(record);
     const saved = data.submitted || record;
-    G.pendingRun = null; G.playerName = name; G.highlightRecordId = saved.id; G.boardMine[record.diff] = saved;
-    G.recView = record.diff; G.recFromRun = true;
+    const savedBoard = data.board === 'infamous' ? 'infamous' : 'main';
+    G.pendingRun = null; G.playerName = name; G.highlightRecordId = saved.id;
+    G.boardMine[boardMineKey(record.diff, savedBoard)] = saved;
+    G.recView = record.diff; G.recBoard = savedBoard; G.recFromRun = true;
     document.querySelectorAll('#recDiffSeg button').forEach(b => b.classList.toggle('on', b.dataset.d === G.recView));
+    document.querySelectorAll('#recBoardSeg button').forEach(b => b.classList.toggle('on', b.dataset.b === G.recBoard));
     savePrefs(); SFX.win(); confettiBurst(34);
     renderRecords(); showOnly('ovRecords'); bestLine();
   } catch (error) {
@@ -1472,14 +1551,19 @@ window.addEventListener('keydown', e => {
     if (e.key === 'Enter') { e.preventDefault(); submitPendingName(); }
     return;
   }
-  if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); if (!e.repeat) primary(e.timeStamp); return; }
+  if (e.code === 'Space' || e.key === ' ') {
+    e.preventDefault();
+    if (!e.repeat) { recordBehaviorInput(2, e); primary(e.timeStamp); }
+    return;
+  }
   const k = (e.key || '').toLowerCase();
   if (k === 'c') insertCoin();
   else if (k === 'm') toggleMute();
   else if (k === 'b') toggleMusic();
   else if (k === 'escape') { if (G.state === 'result') showTitle(); else if (!$('ovHelp').hidden) showOnly('ovTitle'); else if (!$('ovRecords').hidden) showOnly('ovTitle'); }
 });
-cv.addEventListener('pointerdown', e => { e.preventDefault(); primary(e.timeStamp); });
+cv.addEventListener('pointermove', e => recordBehaviorInput(0, e), { passive: true });
+cv.addEventListener('pointerdown', e => { e.preventDefault(); recordBehaviorInput(1, e); primary(e.timeStamp); });
 WH.cv.addEventListener('pointerdown', e => { e.preventDefault(); ensureAudio(); stopWheel(); });
 function btn(id, fn) { $(id).addEventListener('click', e => { e.currentTarget.blur(); ensureAudio(); fn(); }); }
 btn('plaque', insertCoin);
@@ -1488,10 +1572,10 @@ btn('btnHelp', () => { SFX.click(); showOnly('ovHelp'); });
 btn('btnHelpClose', () => { SFX.click(); showOnly('ovTitle'); });
 btn('btnRecords', () => {
   SFX.click(); G.highlightRecordId = ''; G.recFromRun = false; G.boardMine = {};
-  selectBoard(G.diff, true);
+  selectBoard(G.diff, true, 'main');
 });
 btn('btnRecClose', () => { SFX.click(); G.highlightRecordId = ''; G.boardMine = {}; bestLine(); showOnly('ovTitle'); });
-btn('btnRecRetry', () => { SFX.click(); selectBoard(G.recView, true); });
+btn('btnRecRetry', () => { SFX.click(); selectBoard(G.recView, true, G.recBoard); });
 btn('btnRecAgain', startGame);
 btn('btnSubmitName', submitPendingName);
 btn('btnAgain', () => { if (G.resultReady) startGame(); });
@@ -1499,7 +1583,10 @@ btn('btnHome', () => { SFX.click(); showTitle(); });
 btn('muteBtn', toggleMute);
 btn('musicBtn', toggleMusic);
 document.querySelectorAll('#recDiffSeg button').forEach(b => b.addEventListener('click', e => {
-  e.currentTarget.blur(); SFX.click(); selectBoard(b.dataset.d, true);
+  e.currentTarget.blur(); SFX.click(); selectBoard(b.dataset.d, true, G.recBoard);
+}));
+document.querySelectorAll('#recBoardSeg button').forEach(b => b.addEventListener('click', e => {
+  e.currentTarget.blur(); SFX.click(); selectBoard(G.recView, true, b.dataset.b);
 }));
 $('playerNameInput').addEventListener('input', () => { $('nameError').hidden = true; });
 document.querySelectorAll('#diffSeg button').forEach(b => b.addEventListener('click', e => {

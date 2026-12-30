@@ -18,6 +18,7 @@ const {
   buildChallenge,
   replayRun
 } = require('../lib/gameplay');
+const { analyzeRun, normalizeTelemetry } = require('../lib/behavior');
 
 const TABLE_NAME = 'leaderboardruns';
 const SESSION_PARTITION = 'session';
@@ -93,7 +94,8 @@ async function enforceStartRateLimit(client, identity, now) {
 function parseSession(session) {
   return {
     inputs: JSON.parse(session.inputs || '[]'),
-    receipts: JSON.parse(session.receipts || '[]')
+    receipts: JSON.parse(session.receipts || '[]'),
+    telemetry: JSON.parse(session.telemetry || '[]')
   };
 }
 
@@ -202,7 +204,7 @@ async function handleCheckpoint(request) {
 
     const now = Date.now();
     if (now > Number(session.expiresAt)) return response(410, { ok: false, error: '本局校验已过期，请重新开始' });
-    const { inputs, receipts } = parseSession(session);
+    const { inputs, receipts, telemetry } = parseSession(session);
     if (layer !== inputs.length) return response(409, { ok: false, error: '操作顺序无效' });
 
     const previousAt = receipts.length ? receipts[receipts.length - 1] : Number(session.startedAt);
@@ -217,11 +219,13 @@ async function handleCheckpoint(request) {
 
     inputs.push(aimMs);
     receipts.push(now);
+    telemetry.push(normalizeTelemetry([body && body.telemetry])[0] || []);
     await client.updateEntity({
       partitionKey: SESSION_PARTITION,
       rowKey: runId,
       inputs: JSON.stringify(inputs),
-      receipts: JSON.stringify(receipts)
+      receipts: JSON.stringify(receipts),
+      telemetry: JSON.stringify(telemetry)
     }, 'Merge', { etag: session.etag });
     return response(200, { ok: true, layer, nextLayer: layer + 1 });
   } catch (error) {
@@ -261,13 +265,14 @@ async function handleVerify(request) {
     if (session.status !== 'active') return response(409, { ok: false, error: '本局状态无效' });
     if (now > Number(session.expiresAt)) return response(410, { ok: false, error: '本局校验已过期，请重新开始' });
 
-    const { inputs } = parseSession(session);
+    const { inputs, telemetry } = parseSession(session);
     if (inputs.length !== MAX_LAYER) return response(422, { ok: false, error: '操作记录不完整' });
     if (now - Number(session.startedAt) < MIN_CLEAR_MS) return response(422, { ok: false, error: '通关时间不符合游戏规则' });
 
     const challenge = JSON.parse(session.challenge || '{}');
     const replayed = replayRun({ difficulty: session.difficulty, challenge, inputs });
     if (!replayed.ok) return response(422, { ok: false, error: replayed.error });
+    const behavior = analyzeRun({ replay: replayed, telemetry });
 
     const runMs = now - Number(session.startedAt);
     const update = {
@@ -278,6 +283,7 @@ async function handleVerify(request) {
       energy: replayed.energy,
       perfects: replayed.perfects,
       bestCombo: replayed.bestCombo,
+      behaviorVerdict: JSON.stringify(behavior),
       runMs,
       verifiedAt: now
     };

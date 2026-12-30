@@ -153,6 +153,7 @@ function replayRun({ difficulty, challenge, inputs }) {
   let combo = 0;
   let bestCombo = 0;
   const coverages = [];
+  const layers = [];
 
   for (let layer = 0; layer < MAX_LAYER; layer++) {
     const aimMs = inputs[layer];
@@ -163,6 +164,8 @@ function replayRun({ difficulty, challenge, inputs }) {
       width = widthAtPhase(layer, phaseAt(difficulty, layer, aimMs, challenge));
     }
 
+    const rawWidth = width;
+    const rawRatio = rawWidth / belowWidth;
     let ratio = width / belowWidth;
     let perfect = false;
     if (ratio > 1 && ratio <= OVER_TOL) {
@@ -180,6 +183,13 @@ function replayRun({ difficulty, challenge, inputs }) {
 
     const coverage = Math.round(clamp(ratio, 0, 1) * 10000) / 10000;
     coverages.push(coverage);
+    layers.push({
+      rawWidth,
+      rawRatio,
+      width,
+      coverage,
+      perfect
+    });
     if (perfect) {
       perfects++;
       combo++;
@@ -191,7 +201,7 @@ function replayRun({ difficulty, challenge, inputs }) {
   }
 
   const energy = Math.round(coverages.reduce((sum, value) => sum + value, 0) * 100);
-  return { ok: true, coverages, energy, perfects, bestCombo };
+  return { ok: true, coverages, energy, perfects, bestCombo, layers };
 }
 
 module.exports = {

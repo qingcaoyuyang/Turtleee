@@ -113,6 +113,59 @@ async def human(p):
     print('[真人验证] Turnstile 回调与提交字段:', '通过' if ok else '失败', options, sorted(posted), '错误', L)
     await b.close()
 
+async def anticheat(p):
+    """行为遥测随真实落子发送；三档榜单可分别切到外挂耻辱榜并展示隔离原因"""
+    b, g, L = await page(p, (480, 900))
+    checkpoints = []
+    async def route(r):
+        url = r.request.url
+        if url.endswith('/runs/start'):
+            now = 1800000000000
+            await r.fulfill(status=201, content_type='application/json', body=json.dumps({
+                'ok': True, 'runId': 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'token': 'run-token-12345678901234567890',
+                'startedAt': now, 'expiresAt': now + 1200000, 'challenge': {'version': 1, 'chaos': None, 'mutation': None}
+            }))
+        elif url.endswith('/runs/checkpoint'):
+            checkpoints.append(r.request.post_data_json or {})
+            await r.fulfill(status=200, content_type='application/json', body='{"ok":true,"layer":0,"nextLayer":1}')
+        elif 'leaderboard' in url and r.request.method == 'GET':
+            query = url.split('?', 1)[1] if '?' in url else ''
+            shame = 'board=infamous' in query
+            records = [{
+                'id': 'bot-1', 'difficulty': 'normal', 'name': '机械臂一号', 'energy': 1000, 'perfects': 10,
+                'runMs': 17120, 'reasons': ['十层均贴住极限安全边界', '落点误差呈机械级重复', '关键输入由程序合成'], 'rank': 1
+            }] if shame else []
+            await r.fulfill(status=200, content_type='application/json', body=json.dumps({
+                'ok': True, 'board': 'infamous' if shame else 'main', 'total': len(records), 'records': records
+            }, ensure_ascii=False))
+        else:
+            await r.continue_()
+    await g.route('**/*', route)
+    await g.goto(URL + '?debug=1'); await g.wait_for_timeout(500)
+    await g.click('#btnStart')
+    await until(g, "()=>__dbg.G.state==='aim'&&__dbg.G.active&&__dbg.G.active.ready")
+    box = await g.locator('#game').bounding_box()
+    x, y = box['x'] + box['width'] * .5, box['y'] + box['height'] * .62
+    await g.mouse.move(x - 30, y - 12); await g.mouse.move(x, y, steps=8); await g.wait_for_timeout(80); await g.mouse.click(x, y)
+    for _ in range(30):
+        if checkpoints: break
+        await g.wait_for_timeout(100)
+    telemetry = checkpoints[0].get('telemetry', []) if checkpoints else []
+    trusted = bool(telemetry) and all(int(event[6]) == 1 for event in telemetry)
+    has_click = bool(telemetry) and any(int(event[1]) == 1 for event in telemetry)
+    await g.goto(URL + '?debug=1'); await g.wait_for_timeout(400)
+    await g.click('#btnRecords'); await g.wait_for_timeout(250)
+    await g.click('#recBoardSeg button[data-b="infamous"]'); await g.wait_for_timeout(350)
+    title = await g.inner_text('#recTitle')
+    reasons = await g.inner_text('.shame-reason')
+    overflow = await g.evaluate("()=>document.documentElement.scrollWidth>innerWidth||document.documentElement.scrollHeight>innerHeight")
+    ok = bool(checkpoints) and len(telemetry) >= 2 and trusted and has_click \
+        and '外挂耻辱榜' in title and '机械级重复' in reasons and not overflow
+    await g.screenshot(path=f'{OUT}/anticheat_{BR}.png')
+    print('[行为隔离] 遥测层:', len(checkpoints), '事件:', len(telemetry), '原生输入:', trusted,
+          '点击:', has_click, '耻辱榜:', title.replace('\n', ' '), '通过' if ok else '失败', '错误', L)
+    await b.close()
+
 async def preview(p):
     """应用内预览：sandbox="allow-scripts" 的 srcdoc iframe，网络全部拦掉"""
     b, g, L = await page(p, (900, 900)); N = []
@@ -136,7 +189,7 @@ async def fps(p):
         await until(g, READY); print('[帧率]', size, 'x%d' % d, '标题', a, 'fps，九层塔', await g.evaluate(M, 150), 'fps（无显卡软件渲染）'); await b.close()
 
 async def main():
-    todo = sys.argv[1:] or ['real', 'flow', 'records', 'human', 'preview', 'fps']
+    todo = sys.argv[1:] or ['real', 'flow', 'records', 'human', 'anticheat', 'preview', 'fps']
     async with async_playwright() as p:
         for t in todo: await globals()[t](p)
 asyncio.run(main())

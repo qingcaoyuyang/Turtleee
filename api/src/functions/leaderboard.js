@@ -16,8 +16,19 @@ const BOARD_TABLE = 'leaderboard';
 const RUNS_TABLE = 'leaderboardruns';
 const SESSION_PARTITION = 'session';
 const TOP_LIMIT = 50;
+const BOARD_TYPES = new Set(['main', 'infamous']);
+
+function parseReasons(value) {
+  try {
+    const parsed = JSON.parse(value || '[]');
+    return Array.isArray(parsed) ? parsed.map(String).slice(0, 4) : [];
+  } catch (error) {
+    return [];
+  }
+}
 
 function entityToRecord(entity) {
+  const boardType = String(entity.boardType || 'main') === 'infamous' ? 'infamous' : 'main';
   return {
     id: String(entity.rowKey),
     difficulty: String(entity.partitionKey),
@@ -27,28 +38,40 @@ function entityToRecord(entity) {
     runMs: Number(entity.runMs) || 0,
     char: String(entity.char || 'turtle'),
     theme: String(entity.theme || 'park'),
-    createdAt: String(entity.createdAt || '')
+    createdAt: String(entity.createdAt || ''),
+    boardType,
+    reasons: boardType === 'infamous' ? parseReasons(entity.behaviorReasons) : []
   };
 }
 
-async function readBoard(client, difficulty) {
+async function readBoard(client, difficulty, boardType = 'main') {
   const records = [];
   const escaped = difficulty.replace(/'/g, "''");
+  const filter = boardType === 'infamous'
+    ? `PartitionKey eq '${escaped}' and verificationVersion eq 3 and boardType eq 'infamous'`
+    : `PartitionKey eq '${escaped}' and verificationVersion eq 3`;
   const entities = client.listEntities({
-    queryOptions: { filter: `PartitionKey eq '${escaped}' and verificationVersion eq 3` }
+    queryOptions: { filter }
   });
-  for await (const entity of entities) records.push(entityToRecord(entity));
+  for await (const entity of entities) {
+    const record = entityToRecord(entity);
+    if (boardType === 'main' && record.boardType === 'infamous') continue;
+    records.push(record);
+  }
   return rankRecords(records);
 }
 
 async function handleGet(request) {
   const difficulty = String(request.query.get('difficulty') || '');
+  const boardType = String(request.query.get('board') || 'main');
   if (!DIFFICULTIES.has(difficulty)) return response(400, { ok: false, error: '难度无效' });
+  if (!BOARD_TYPES.has(boardType)) return response(400, { ok: false, error: '榜单类型无效' });
   try {
-    const ranked = await readBoard(await getTable(BOARD_TABLE), difficulty);
+    const ranked = await readBoard(await getTable(BOARD_TABLE), difficulty, boardType);
     return response(200, {
       ok: true,
       difficulty,
+      board: boardType,
       total: ranked.length,
       records: ranked.slice(0, TOP_LIMIT)
     });
@@ -58,11 +81,12 @@ async function handleGet(request) {
   }
 }
 
-function boardPayload(difficulty, ranked, record) {
+function boardPayload(difficulty, boardType, ranked, record) {
   const mine = record && ranked.find(item => item.id === record.id);
   return {
     ok: true,
     difficulty,
+    board: boardType,
     total: ranked.length,
     rank: mine ? mine.rank : 0,
     submitted: mine || record,
@@ -111,6 +135,16 @@ async function handlePost(request) {
     }
     if (!humanVerified) return response(403, { ok: false, error: '真人验证未通过，请完成验证后再上榜' });
 
+    let verdict = {};
+    try {
+      verdict = JSON.parse(session.behaviorVerdict || '{}');
+    } catch (error) {
+      verdict = {};
+    }
+    const boardType = verdict.suspected === true ? 'infamous' : 'main';
+    const reasons = boardType === 'infamous' && Array.isArray(verdict.reasons)
+      ? verdict.reasons.map(String).slice(0, 4)
+      : [];
     const entity = {
       partitionKey: difficulty,
       rowKey: runId,
@@ -121,6 +155,9 @@ async function handlePost(request) {
       char: String(session.char || 'turtle'),
       theme: String(session.theme || 'park'),
       coverages: String(session.coverages || '[]'),
+      boardType,
+      behaviorVersion: Number(verdict.version) || 0,
+      behaviorReasons: JSON.stringify(reasons),
       verificationVersion: 3,
       createdAt: new Date(Number(session.verifiedAt) || Date.now()).toISOString()
     };
@@ -153,8 +190,8 @@ async function handlePost(request) {
       }
     }
 
-    const ranked = await readBoard(boards, difficulty);
-    return response(session.status === 'submitted' ? 200 : 201, boardPayload(difficulty, ranked, record));
+    const ranked = await readBoard(boards, difficulty, boardType);
+    return response(session.status === 'submitted' ? 200 : 201, boardPayload(difficulty, boardType, ranked, record));
   } catch (error) {
     request.context.error('Failed to submit verified leaderboard run', error);
     return response(503, { ok: false, error: '上榜失败，请稍后重试' });

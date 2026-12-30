@@ -144,9 +144,17 @@
         <button data-d="normal" class="on">噩梦</button>
         <button data-d="hard">地狱</button>
       </div>
+      <div class="seg rec-kind" id="recBoardSeg" aria-label="榜单类型">
+        <button data-b="main" class="on">正式榜</button>
+        <button data-b="infamous">外挂耻辱榜</button>
+      </div>
+      <div class="shame-notice" id="shameNotice" hidden>
+        <b>行为隔离区</b>
+        <span>以下成绩触发多项机械自动化特征。页面只展示隔离原因，不公开识别阈值。</span>
+      </div>
       <div class="table-wrap leader-table">
         <table aria-label="通关排行榜">
-          <thead><tr><th>名次</th><th>玩家</th><th>能量</th><th>完美</th><th>用时</th></tr></thead>
+          <thead><tr><th>名次</th><th>玩家</th><th>能量</th><th id="recHeader4">完美</th><th id="recHeader5">用时</th></tr></thead>
           <tbody id="recRows"></tbody>
         </table>
         <div id="recEmpty" class="empty-board" hidden>
