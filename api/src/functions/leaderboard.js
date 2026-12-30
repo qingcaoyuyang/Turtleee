@@ -33,7 +33,7 @@ async function readBoard(client, difficulty) {
   const records = [];
   const escaped = difficulty.replace(/'/g, "''");
   const entities = client.listEntities({
-    queryOptions: { filter: `PartitionKey eq '${escaped}'` }
+    queryOptions: { filter: `PartitionKey eq '${escaped}' and verificationVersion eq 2` }
   });
   for await (const entity of entities) records.push(entityToRecord(entity));
   return rankRecords(records);
@@ -109,6 +109,7 @@ async function handlePost(request) {
       char: String(session.char || 'turtle'),
       theme: String(session.theme || 'park'),
       coverages: String(session.coverages || '[]'),
+      verificationVersion: 2,
       createdAt: new Date(Number(session.verifiedAt) || Date.now()).toISOString()
     };
 
