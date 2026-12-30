@@ -66,16 +66,6 @@
     <div class="rungs" id="rungs"></div>
   </div>
 
-  <!-- ============ 宽度仪 ============ -->
-  <div id="meter" hidden aria-hidden="true">
-    <div class="mclip">
-      <div class="z" id="zOk"></div><div class="z" id="zPerf"></div><div class="z" id="zRed"></div>
-      <div class="mline" id="mLine"></div>
-    </div>
-    <div id="needle"><span id="needleTxt">0%</span></div>
-    <div class="meter-cap">宽度</div>
-  </div>
-
   <!-- ============ 标题页 ============ -->
   <div class="overlay" id="ovTitle">
     <div class="title-panel">
@@ -183,6 +173,7 @@
         <span>玩家名字</span>
         <input id="playerNameInput" type="text" maxlength="12" autocomplete="nickname" enterkeyhint="done" placeholder="输入 1–12 个字符">
       </label>
+      <div id="humanCheck" class="human-check" hidden></div>
       <p class="name-error" id="nameError" role="alert" hidden>先写下名字，才能登上榜单。</p>
       <button class="big name-submit" id="btnSubmitName">写下名字，登上榜单</button>
       <p class="tip">同一难度按 10 只乌龟的覆盖率总能量排名：每只 100% 计 100 能量，满分 1000；同能量再比用时。</p>

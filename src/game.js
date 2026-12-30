@@ -66,6 +66,7 @@ const PREF_KEY = 'mengshou_stack_prefs_v1';
 const RECORD_VERSION = 3;
 const LEADERBOARD_API = 'https://turtleee-api.azurewebsites.net/api/leaderboard';
 const RUNS_API = 'https://turtleee-api.azurewebsites.net/api/runs';
+const TURNSTILE_SITE_KEY = '0x4AAAAAAHI4oDBtftgnwBkv';
 const OFFLINE_BOARD = location.search.indexOf('offline') >= 0;
 const BOARD_KEYS = ['easy', 'normal', 'hard'];
 
@@ -84,6 +85,8 @@ const G = {
   coverages: [],
   playToken: 0, runSession: null, runSessionPromise: null, runInputs: [], runQueue: Promise.resolve(),
   runRequestError: null, rankedEligible: false, verifiedRun: null, verifiedRunPromise: null, runVerificationError: null,
+  turnstileToken: '', turnstileWidget: null,
+  meterVisible: false, meterR: 1, meterBeat: 0,
   chaosRate: 1, chaosTarget: 1, chaosLeft: 0, chaosBeat: 0,
   cam: CAM0, camT: CAM0, shake: 0, flash: 0, beatFlash: 0, time: 0, resultReady: false,
   particles: [], popups: [], rings: [], confetti: [], timers: []
@@ -100,6 +103,20 @@ const maxMul = () => G.layer === 0 ? 1.0 : MAX_MUL;
 const baseRate = (layer = G.layer) => 1 / (cfg(layer).period * diff().speedAt(layer + 1));
 const stackTopY = () => { const t = topT(); return t.y - A.topOf(t); };
 const landingY = (below, w) => below.y - A.stackDY(below, w);
+function browserSignals() {
+  const automation = !!(
+    window.domAutomation
+    || window.domAutomationController
+    || window._phantom
+    || window.callPhantom
+    || window.__playwright__binding__
+    || window.__pw_manual
+    || window.__puppeteer_evaluation_script__
+    || Object.keys(window).some(key => key.indexOf('__playwright') === 0 || key.indexOf('__puppeteer') === 0)
+    || Object.keys(document).some(key => key.indexOf('$cdc_') === 0)
+  );
+  return { webdriver: navigator.webdriver === true, automation };
+}
 function shapeS(mode, p) {
   if (mode === 'linear') return p < 0.5 ? p * 2 : (1 - p) * 2;
   const s = 0.5 - 0.5 * Math.cos(2 * Math.PI * p);
@@ -309,15 +326,13 @@ function updateHUD() {
 }
 let meterLo = 0.5, meterHi = 1.2;
 const mpos = r => clamp((r - meterLo) / (meterHi - meterLo), 0, 1) * 100;
-function setZone(id, a, b) { const el = $(id); el.style.bottom = a + '%'; el.style.height = Math.max(0, b - a) + '%'; }
 function setupMeter() {
-  const below = topT(), D = diff();
+  const below = topT();
   meterLo = (W0 * MIN_FRAC) / below.w; meterHi = (W0 * maxMul()) / below.w;
-  setZone('zOk', 0, mpos(D.perfect)); setZone('zPerf', mpos(D.perfect), mpos(1)); setZone('zRed', mpos(1), 100);
-  $('mLine').style.bottom = mpos(1) + '%';
-  $('meter').hidden = blind();
+  G.meterVisible = !blind(); G.meterR = 1; G.meterBeat = 0;
 }
-function updateNeedle(r) { $('needle').style.bottom = mpos(r) + '%'; $('needleTxt').textContent = Math.round(r * 100) + '%'; }
+function updateNeedle(r) { G.meterR = r; }
+function hideMeter() { G.meterVisible = false; }
 function updateTimer(left) {
   const v = clamp(left, 0, 10), el = $('clock');
   $('clockRing').style.setProperty('--p', (v * 10).toFixed(1));
@@ -399,7 +414,78 @@ async function postApi(url, payload) {
   return readApiResponse(response);
 }
 async function startVerifiedRun() {
-  return postApi(RUNS_API + '/start', { difficulty: G.diff, char: G.char, theme: G.theme });
+  return postApi(RUNS_API + '/start', {
+    difficulty: G.diff,
+    char: G.char,
+    theme: G.theme,
+    clientSignals: browserSignals()
+  });
+}
+let turnstileScriptPromise = null;
+function loadTurnstile() {
+  if (window.turnstile) return Promise.resolve(window.turnstile);
+  if (!turnstileScriptPromise) {
+    turnstileScriptPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.async = true;
+      script.defer = true;
+      script.onload = () => window.turnstile ? resolve(window.turnstile) : reject(new Error('真人验证组件加载失败'));
+      script.onerror = () => reject(new Error('真人验证组件加载失败，请检查网络'));
+      document.head.appendChild(script);
+    }).catch(error => {
+      turnstileScriptPromise = null;
+      throw error;
+    });
+  }
+  return turnstileScriptPromise;
+}
+function clearHumanVerification() {
+  G.turnstileToken = '';
+  if (G.turnstileWidget != null && window.turnstile) {
+    try { window.turnstile.remove(G.turnstileWidget); } catch (error) { }
+  }
+  G.turnstileWidget = null;
+  const box = $('humanCheck');
+  if (box) { box.replaceChildren(); box.hidden = true; }
+}
+function beginHumanVerification() {
+  if (OFFLINE_BOARD) return Promise.resolve('');
+  const box = $('humanCheck');
+  clearHumanVerification();
+  box.hidden = false;
+  return loadTurnstile().then(turnstile => new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => finish(new Error('真人验证超时，请重试')), 25000);
+    function finish(error, token) {
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      if (error) reject(error); else resolve(token);
+    }
+    G.turnstileWidget = turnstile.render(box, {
+      sitekey: TURNSTILE_SITE_KEY,
+      action: 'leaderboard_submit',
+      cData: G.runSession ? G.runSession.runId.replace(/-/g, '') : '',
+      theme: 'light',
+      callback: token => {
+        G.turnstileToken = token;
+        if (G.state === 'name' && G.pendingRun && G.pendingRun.verified) {
+          $('nameError').hidden = true;
+          $('btnSubmitName').disabled = false; $('btnSubmitName').textContent = '写下名字，登上榜单';
+        }
+        finish(null, token);
+      },
+      'expired-callback': () => {
+        G.turnstileToken = '';
+        if (G.state === 'name' && G.pendingRun && G.pendingRun.verified) {
+          $('btnSubmitName').disabled = false; $('btnSubmitName').textContent = '重新完成真人验证';
+          $('nameError').textContent = '真人验证已过期，请重新验证。'; $('nameError').hidden = false;
+        }
+      },
+      'error-callback': () => finish(new Error('真人验证失败，请重试')),
+      'timeout-callback': () => finish(new Error('真人验证超时，请重试'))
+    });
+  }));
 }
 function queueRunCheckpoint(layer, aimMs) {
   if (OFFLINE_BOARD || !G.runSession) return;
@@ -475,7 +561,12 @@ async function persistLeaderboardRecord(record) {
     return { records: state.records, total: state.total, rank: mine.rank, submitted: mine };
   }
   if (!record.runId || !record.token) throw new Error('本局没有通过服务器通关校验，不能上榜');
-  const data = await postApi(LEADERBOARD_API, { runId: record.runId, token: record.token, name: record.name });
+  const data = await postApi(LEADERBOARD_API, {
+    runId: record.runId,
+    token: record.token,
+    name: record.name,
+    turnstileToken: G.turnstileToken
+  });
   const state = G.boards[record.diff];
   state.records = Array.isArray(data.records) ? data.records : [];
   state.total = Number(data.total) || state.records.length;
@@ -619,7 +710,7 @@ function showTitle() {
   const s2 = mkChar(W0 * 0.94, 2); s2.y = landingY(s1, s2.w); G.stack.push(s2);
   G.demo = mkChar(W0 * 0.8, 3); G.demo.paddle = 1; G.demoPhase = 0; G.demoK = 0;
   G.combo = 0; MU.silentUntil = 0;
-  showOnly('ovTitle'); $('ladder').hidden = true; $('meter').hidden = true; $('hint').hidden = true;
+  showOnly('ovTitle'); $('ladder').hidden = true; hideMeter(); $('hint').hidden = true;
   updateHUD(); updateTimer(10);
 }
 function startGame() {
@@ -628,12 +719,13 @@ function startGame() {
   G.coins--; G.pool += 12; bumpPool();
   const playToken = ++G.playToken;
   $('stage').classList.remove('is-raging'); $('rageFx').hidden = true; $('rageFx').classList.remove('show');
-  showOnly(null); $('ladder').hidden = false; $('hint').hidden = true; $('meter').hidden = true;
+  showOnly(null); $('ladder').hidden = false; $('hint').hidden = true; hideMeter();
   const b = mkChar(W0, 0); b.landY = 0; b.y = -430; b.vy = -60; b.sq = 1.06;
   G.stack = [b]; G.layer = 0; G.perfects = 0; G.combo = 0; G.bestCombo = 0; G.runMs = 0; G.coverages = [];
   G.aimTimeMs = 0; G.runSession = null; G.runSessionPromise = null; G.runInputs = []; G.runQueue = Promise.resolve();
   G.runRequestError = null; G.rankedEligible = OFFLINE_BOARD; G.verifiedRun = null; G.verifiedRunPromise = null; G.runVerificationError = null;
   G.active = null; G.falling = null; G.demo = null; G.timers = []; G.pendingRun = null; G.highlightRecordId = '';
+  clearHumanVerification();
   G.chaosRate = 1; G.chaosTarget = 1; G.chaosLeft = 0; G.chaosBeat = 0;
   G.camT = CAM0; G.cam = CAM0; G.state = 'intro'; MU.silentUntil = 0;
   if (!OFFLINE_BOARD) {
@@ -735,7 +827,7 @@ function spawn() {
 function onBeat(big) {
   if (!AU.musicOn) SFX.metro(big, G.layer);
   G.beatFlash = 1;
-  const m = $('meter'); m.classList.add('beat'); setTimeout(() => m.classList.remove('beat'), 90);
+  G.meterBeat = 1;
 }
 function advancePhase(ms) {
   const prev = G.phase;
@@ -796,7 +888,7 @@ function land() {
   dust(a);
   popup(txt, (r * 100).toFixed(1) + '%', 0, a.y - A.topOf(a) - 66, col);
   G.shake = Math.max(G.shake, 0.13);
-  G.state = 'settle'; $('meter').hidden = true; updateLadder(); updateHUD();
+  G.state = 'settle'; hideMeter(); updateLadder(); updateHUD();
   if (G.layer === 5) after(0.62, startRage);
   else if (G.layer >= MAX_LAYER) { beginRunVerification(); after(0.8, startWheel); }
   else after(0.44, spawn);
@@ -810,7 +902,7 @@ function fail() {
   for (const t of G.stack) { setExpr(t, 'shock', 1e9); t.look = a.dir; }
   popup('压不住！', '大了 ' + ((a.r - 1) * 100).toFixed(1) + '%', 0, a.y - A.topOf(a) - 66, '#FF8A90');
   SFX.land(G.layer + 1); G.shake = 0.3; G.state = 'failing'; G.combo = 0; updateHUD(); buzz([30, 40, 60]);
-  $('meter').hidden = true; $('hint').hidden = true; MU.silentUntil = G.time + 1e9;
+  hideMeter(); $('hint').hidden = true; MU.silentUntil = G.time + 1e9;
   after(0.9, () => SFX.alarm());
 }
 function updateFalling(dt) {
@@ -847,7 +939,7 @@ function drawOverhang(a) {
 }
 function startRage() {
   if (G.state !== 'settle') return;
-  G.state = 'rage'; showOnly(null); $('hint').hidden = true; $('meter').hidden = true;
+  G.state = 'rage'; showOnly(null); $('hint').hidden = true; hideMeter();
   const fx = $('rageFx'); fx.hidden = false; fx.classList.remove('show'); void fx.offsetWidth; fx.classList.add('show');
   $('stage').classList.add('is-raging');
   G.shake = Math.max(G.shake, 0.26); G.flash = Math.max(G.flash, 0.18);
@@ -956,7 +1048,17 @@ async function waitForVerifiedRun(playToken) {
     });
     paintNameSummary(pending.energy, pending.perfects, pending.earned);
     $('nameError').hidden = true;
-    button.disabled = false; button.textContent = '写下名字，登上榜单';
+    button.disabled = true; button.textContent = '正在加载真人验证…';
+    try {
+      await beginHumanVerification();
+      if (G.playToken !== playToken || G.state !== 'name' || !G.pendingRun || !G.pendingRun.verified) return;
+      button.disabled = false; button.textContent = '写下名字，登上榜单';
+    } catch (verificationError) {
+      if (G.playToken !== playToken || G.state !== 'name' || !G.pendingRun || !G.pendingRun.verified) return;
+      $('nameError').textContent = (verificationError && verificationError.message) || '真人验证失败，请重试';
+      $('nameError').hidden = false;
+      button.disabled = false; button.textContent = '重试真人验证';
+    }
   } catch (error) {
     if (G.playToken !== playToken || G.state !== 'name' || !G.pendingRun) return;
     G.pendingRun.verified = false; G.pendingRun.awaitingVerification = false;
@@ -980,13 +1082,14 @@ function openNameForm(placed, earned, val, title) {
   };
   $('nameDiff').textContent = diff().name;
   paintNameSummary(energy, G.perfects, earned);
+  clearHumanVerification();
   const input = $('playerNameInput'); input.value = G.playerName || '';
   $('nameError').hidden = true; input.closest('.name-card').classList.remove('shake');
   const button = $('btnSubmitName');
   button.disabled = waiting;
   button.textContent = waiting ? '正在校验本局成绩…' : '写下名字，登上榜单';
   G.state = 'name'; G.resultReady = false;
-  showOnly('ovName'); $('hint').hidden = true; $('ladder').hidden = true; $('meter').hidden = true;
+  showOnly('ovName'); $('hint').hidden = true; $('ladder').hidden = true; hideMeter();
   updateHUD(); savePrefs(); bestLine();
   if (waiting) waitForVerifiedRun(G.playToken);
   after(0.14, () => { try { input.focus({ preventScroll: true }); input.select(); } catch (e) { input.focus(); } });
@@ -1016,7 +1119,7 @@ function finish(kind, val) {
   $('rDetail').innerHTML = '叠了 <b>' + placed + '/' + MAX_LAYER + '</b> 只 · 完美 <b>' + G.perfects + '</b> 次（+' + bonus + ' 票）<br><span class="sub">最高连击 ×' + Math.max(1, G.bestCombo) + ' · ' + D.name + '难度 · ' + theme().name + '乐园</span>';
   $('rTip').textContent = tip;
   G.state = 'result'; G.resultReady = false; after(0.7, () => { G.resultReady = true; });
-  showOnly('ovResult'); $('hint').hidden = true; $('ladder').hidden = true; $('meter').hidden = true;
+  showOnly('ovResult'); $('hint').hidden = true; $('ladder').hidden = true; hideMeter();
   updateHUD(); savePrefs(); bestLine();
 }
 async function submitPendingName() {
@@ -1033,6 +1136,19 @@ async function submitPendingName() {
     card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake'); input.focus();
     return;
   }
+  if (!OFFLINE_BOARD && !G.turnstileToken) {
+    $('nameError').textContent = '请先完成真人验证，再提交榜单。'; $('nameError').hidden = false;
+    if (!G.submittingName) {
+      G.submittingName = true; $('btnSubmitName').disabled = true; $('btnSubmitName').textContent = '正在准备真人验证…';
+      beginHumanVerification().catch(error => {
+        if (G.state === 'name') {
+          $('nameError').textContent = (error && error.message) || '真人验证失败，请重试'; $('nameError').hidden = false;
+          $('btnSubmitName').disabled = false; $('btnSubmitName').textContent = '重试真人验证';
+        }
+      }).finally(() => { G.submittingName = false; });
+    }
+    return;
+  }
   const button = $('btnSubmitName'), card = input.closest('.name-card');
   G.submittingName = true; button.disabled = true; button.textContent = '正在写入全服榜…'; $('nameError').hidden = true;
   try {
@@ -1045,15 +1161,21 @@ async function submitPendingName() {
     savePrefs(); SFX.win(); confettiBurst(34);
     renderRecords(); showOnly('ovRecords'); bestLine();
   } catch (error) {
-    $('nameError').textContent = (error && error.message) || '上榜失败，请检查网络后重试';
+    const message = (error && error.message) || '上榜失败，请检查网络后重试';
+    $('nameError').textContent = message;
     $('nameError').hidden = false;
     card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
     input.focus();
+    if (!OFFLINE_BOARD && message.indexOf('真人验证') >= 0) {
+      G.turnstileToken = ''; beginHumanVerification().catch(() => { });
+    }
   } finally {
     G.submittingName = false;
-    const canSubmit = G.pendingRun && G.pendingRun.verified === true;
+    const canSubmit = G.pendingRun && G.pendingRun.verified === true && (OFFLINE_BOARD || !!G.turnstileToken);
     button.disabled = !canSubmit;
-    button.textContent = canSubmit ? '写下名字，登上榜单' : (G.pendingRun && G.pendingRun.awaitingVerification ? '正在校验本局成绩…' : '本局无法上榜');
+    button.textContent = canSubmit
+      ? '写下名字，登上榜单'
+      : (G.pendingRun && G.pendingRun.awaitingVerification ? '正在校验本局成绩…' : (G.pendingRun && G.pendingRun.verified ? '完成真人验证后上榜' : '本局无法上榜'));
   }
 }
 
@@ -1164,6 +1286,7 @@ function update(dt, tnow) {
   G.cam += (G.camT - G.cam) * (1 - Math.exp(-dt * 3.6));
   G.shake = Math.max(0, G.shake - dt * 2.2);
   G.beatFlash = Math.max(0, G.beatFlash - dt * 4);
+  G.meterBeat = Math.max(0, G.meterBeat - dt * 11);
   G.flash = Math.max(0, G.flash - dt * 1.2);
   G.poolShow += (G.pool - G.poolShow) * (1 - Math.exp(-dt * 6));
   if (Math.abs(G.pool - G.poolShow) < 0.5) G.poolShow = G.pool;
@@ -1175,6 +1298,46 @@ function update(dt, tnow) {
 /* =========================================================
    渲染
    ========================================================= */
+function drawCanvasMeter() {
+  if (!G.meterVisible || blind()) return;
+  const mw = Math.max(14, W * 0.043), mh = H * 0.36;
+  const x = W - mw - W * 0.026, y = H * 0.34, bottom = y + mh;
+  const perfect = diff().perfect;
+  const pPerfect = mpos(perfect), pOne = mpos(1), pNeedle = mpos(G.meterR);
+  function roundedPath(rx, ry, rw, rh, radius) {
+    const r = Math.min(radius, rw / 2, rh / 2);
+    ctx.beginPath();
+    ctx.moveTo(rx + r, ry); ctx.lineTo(rx + rw - r, ry);
+    ctx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + r);
+    ctx.lineTo(rx + rw, ry + rh - r); ctx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - r, ry + rh);
+    ctx.lineTo(rx + r, ry + rh); ctx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - r);
+    ctx.lineTo(rx, ry + r); ctx.quadraticCurveTo(rx, ry, rx + r, ry); ctx.closePath();
+  }
+  ctx.save();
+  ctx.shadowColor = 'rgba(30,10,40,.32)'; ctx.shadowBlur = G.meterBeat * 14 + 8; ctx.shadowOffsetY = 3;
+  roundedPath(x, y, mw, mh, mw * 0.48);
+  ctx.fillStyle = '#273049'; ctx.fill();
+  ctx.shadowColor = 'transparent';
+  roundedPath(x + 2.5, y + 2.5, mw - 5, mh - 5, (mw - 5) * 0.48);
+  ctx.clip();
+  ctx.fillStyle = '#8C93A8'; ctx.fillRect(x, y, mw, mh);
+  const span = 100 - 0;
+  ctx.fillStyle = '#E9B93C'; ctx.fillRect(x, bottom - pPerfect / span * mh, mw, pPerfect / span * mh + 2);
+  ctx.fillStyle = '#35C878'; ctx.fillRect(x, bottom - pOne / span * mh, mw, (pOne - pPerfect) / span * mh + 1);
+  ctx.fillStyle = '#E5484D'; ctx.fillRect(x, y, mw, (100 - pOne) / span * mh + 1);
+  ctx.fillStyle = 'rgba(255,255,255,.88)'; ctx.fillRect(x, bottom - pOne / span * mh - 0.8, mw, 1.7);
+  ctx.restore();
+
+  roundedPath(x, y, mw, mh, mw * 0.48);
+  ctx.lineWidth = Math.max(2, mw * 0.17); ctx.strokeStyle = '#2A1B3D'; ctx.stroke();
+  const ny = bottom - pNeedle / span * mh;
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,.3)'; ctx.shadowBlur = 5; ctx.shadowOffsetY = 2;
+  roundedPath(x - mw * 0.34, ny - Math.max(3, mw * 0.19), mw * 1.68, Math.max(6, mw * 0.38), mw * 0.25);
+  ctx.fillStyle = '#FFF7EA'; ctx.fill();
+  ctx.lineWidth = Math.max(1.5, mw * 0.13); ctx.strokeStyle = '#2A1B3D'; ctx.stroke();
+  ctx.restore();
+}
 function render() {
   const th = theme(), alt = Math.max(0, CAM0 - G.cam);
   const sx = (Math.random() - 0.5) * G.shake * 16, sy = (Math.random() - 0.5) * G.shake * 16;
@@ -1276,6 +1439,7 @@ function render() {
   const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.45, W / 2, H / 2, Math.max(W, H) * 0.8);
   vg.addColorStop(0, 'rgba(30,15,45,0)'); vg.addColorStop(1, 'rgba(30,15,45,.22)');
   ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  drawCanvasMeter();
 }
 
 /* =========================================================

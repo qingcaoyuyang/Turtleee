@@ -36,9 +36,13 @@ function header(request, name) {
   }
 }
 
-function clientContext(request) {
+function clientIp(request) {
   const forwarded = header(request, 'x-forwarded-for').split(',')[0].trim();
-  const ip = forwarded || header(request, 'x-client-ip') || header(request, 'x-azure-clientip') || 'unknown';
+  return forwarded || header(request, 'x-client-ip') || header(request, 'x-azure-clientip') || '';
+}
+
+function clientContext(request) {
+  const ip = clientIp(request) || 'unknown';
   const userAgent = header(request, 'user-agent').slice(0, 500);
   const language = header(request, 'accept-language').slice(0, 120);
   return {
@@ -47,11 +51,20 @@ function clientContext(request) {
   };
 }
 
+function hasAutomationSignals(request, signals) {
+  const userAgent = header(request, 'user-agent');
+  if (/HeadlessChrome|Playwright|Puppeteer|PhantomJS|Selenium|WebDriver/i.test(userAgent)) return true;
+  if (!signals || typeof signals !== 'object') return false;
+  return signals.webdriver === true || signals.automation === true;
+}
+
 module.exports = {
   CORS_HEADERS,
   response,
   sha256,
   randomToken,
   tokensEqual,
-  clientContext
+  clientIp,
+  clientContext,
+  hasAutomationSignals
 };

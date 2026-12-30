@@ -6,9 +6,11 @@ const {
   CORS_HEADERS,
   response,
   tokensEqual,
+  clientIp,
   clientContext
 } = require('../lib/security');
 const { DIFFICULTIES, normalizeName, rankRecords } = require('../lib/ranking');
+const { verifyTurnstileToken } = require('../lib/turnstile');
 
 const BOARD_TABLE = 'leaderboard';
 const RUNS_TABLE = 'leaderboardruns';
@@ -33,7 +35,7 @@ async function readBoard(client, difficulty) {
   const records = [];
   const escaped = difficulty.replace(/'/g, "''");
   const entities = client.listEntities({
-    queryOptions: { filter: `PartitionKey eq '${escaped}' and verificationVersion eq 2` }
+    queryOptions: { filter: `PartitionKey eq '${escaped}' and verificationVersion eq 3` }
   });
   for await (const entity of entities) records.push(entityToRecord(entity));
   return rankRecords(records);
@@ -77,6 +79,7 @@ async function handlePost(request) {
   }
   const runId = String(body && body.runId || '');
   const token = body && body.token;
+  const turnstileToken = body && body.turnstileToken;
   const name = normalizeName(body && body.name);
   if (!runId) return response(400, { ok: false, error: '缺少通关凭证' });
   if (!name) return response(400, { ok: false, error: '名字不能为空' });
@@ -98,6 +101,15 @@ async function handlePost(request) {
     if (session.status === 'submitted' && session.submittedName && session.submittedName !== name) {
       return response(409, { ok: false, error: '本局已经使用其他名字上榜' });
     }
+    let humanVerified = false;
+    try {
+      const turnstileCdata = runId.replace(/-/g, '');
+      humanVerified = await verifyTurnstileToken(turnstileToken, clientIp(request), turnstileCdata);
+    } catch (error) {
+      request.context.error('Turnstile verification unavailable', error);
+      return response(503, { ok: false, error: '真人验证服务暂时不可用，请稍后重试' });
+    }
+    if (!humanVerified) return response(403, { ok: false, error: '真人验证未通过，请完成验证后再上榜' });
 
     const entity = {
       partitionKey: difficulty,
@@ -109,7 +121,7 @@ async function handlePost(request) {
       char: String(session.char || 'turtle'),
       theme: String(session.theme || 'park'),
       coverages: String(session.coverages || '[]'),
-      verificationVersion: 2,
+      verificationVersion: 3,
       createdAt: new Date(Number(session.verifiedAt) || Date.now()).toISOString()
     };
 

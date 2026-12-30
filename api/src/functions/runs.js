@@ -9,7 +9,8 @@ const {
   sha256,
   randomToken,
   tokensEqual,
-  clientContext
+  clientContext,
+  hasAutomationSignals
 } = require('../lib/security');
 const {
   MAX_LAYER,
@@ -131,6 +132,9 @@ async function handleStart(request) {
   if (!DIFFICULTIES.has(difficulty)) return response(400, { ok: false, error: '难度无效' });
   if (!CHARACTERS.has(char)) return response(400, { ok: false, error: '角色无效' });
   if (!THEMES.has(theme)) return response(400, { ok: false, error: '主题无效' });
+  if (hasAutomationSignals(request, body && body.clientSignals)) {
+    return response(403, { ok: false, error: '检测到自动化浏览环境，无法进入正式榜' });
+  }
 
   try {
     const client = await getTable(TABLE_NAME);

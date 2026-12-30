@@ -47,7 +47,7 @@ button{font-family:inherit}
 
 /* ---------------- HUD ---------------- */
 .hud{position:absolute;inset:0;pointer-events:none;transition:opacity .25s}
-#stage.is-title .hud,#stage.is-title #ladder,#stage.is-title #meter{opacity:0;pointer-events:none}
+#stage.is-title .hud,#stage.is-title #ladder{opacity:0;pointer-events:none}
 .hud-top{
   position:absolute;left:0;right:0;top:0;
   display:flex;align-items:flex-start;justify-content:space-between;gap:1.5cqw;
@@ -195,24 +195,8 @@ button{font-family:inherit}
 .rung.prize em{color:#FFFDF0}
 .rung.top{background:linear-gradient(180deg,#FFE9A8,#F7B733)}
 
-/* ---------------- 宽度仪 ---------------- */
-#meter{position:absolute;right:2.4cqw;top:52%;transform:translateY(-50%);width:4.4cqw;height:36cqh;pointer-events:none;transition:opacity .2s}
-.mclip{position:absolute;inset:0;border:.5cqw solid var(--ink);border-radius:2.2cqw;overflow:hidden;
-  background:#8C93A8;box-shadow:0 .6cqw 1.4cqw rgba(30,10,40,.25),inset 0 0 0 .3cqw rgba(255,255,255,.25)}
-.z{position:absolute;left:0;right:0}
-#zOk{background:linear-gradient(180deg,#F7D774,#E9B93C)}
-#zPerf{background:linear-gradient(180deg,#7CE8A4,#2FBF6E)}
-#zRed{background:linear-gradient(180deg,#FF8A7A,#E23B3B)}
-.mline{position:absolute;left:0;right:0;height:.5cqw;background:rgba(255,255,255,.9);box-shadow:0 0 1cqw #fff}
-#needle{position:absolute;left:-1.2cqw;right:-1.2cqw;height:1.1cqw;margin-bottom:-.55cqw;
-  background:var(--cream);border:.4cqw solid var(--ink);border-radius:1cqw;transition:bottom .04s linear}
-#needle span{position:absolute;right:calc(100% + 1cqw);top:50%;transform:translateY(-50%);
-  font-family:var(--num);font-weight:800;font-size:2.8cqw;color:#FFF7EA;
-  text-shadow:0 .3cqw 0 var(--ink),0 0 1.2cqw var(--ink);white-space:nowrap;font-variant-numeric:tabular-nums}
-#meter.beat .mclip{box-shadow:0 0 0 .7cqw rgba(255,255,255,.5)}
-.meter-cap{position:absolute;left:50%;top:calc(100% + 1cqw);transform:translateX(-50%);
-  font-size:2.1cqw;font-weight:800;letter-spacing:.1em;color:rgba(255,247,234,.9);
-  text-shadow:0 .2cqw .4cqw rgba(0,0,0,.5);white-space:nowrap}
+.human-check{display:flex;justify-content:center;align-items:center;min-height:7cqw;margin:1.4cqw 0 .4cqw}
+.human-check[hidden]{display:none}
 
 /* ---------------- overlays ---------------- */
 .overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:4cqw;
