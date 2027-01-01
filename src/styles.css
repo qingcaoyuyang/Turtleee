@@ -44,6 +44,7 @@ button{font-family:inherit}
 #game{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:pointer;
   transition:filter .22s ease,transform .22s ease}
 #stage.is-raging #game{filter:brightness(.58) contrast(1.34) saturate(1.24);transform:scale(1.018)}
+#stage.is-dooming #game{filter:sepia(.30) brightness(.62) contrast(1.28) saturate(1.38);transform:scale(1.016)}
 
 /* ---------------- HUD ---------------- */
 .hud{position:absolute;inset:0;pointer-events:none;transition:opacity .25s}
@@ -233,6 +234,7 @@ button{font-family:inherit}
 .setting-row{display:grid;grid-template-columns:8cqw minmax(0,1fr);align-items:center;gap:1.6cqw}
 .setting-row+.setting-row{margin-top:1.6cqw}
 .setting-row .lbl{font-size:2.4cqw;font-weight:800;letter-spacing:.1em;color:rgba(255,247,234,.6)}
+#diffSeg button{font-size:2.35cqw;padding-left:.35cqw;padding-right:.35cqw}
 .seg{display:flex;gap:.8cqw;padding:.7cqw;border-radius:2.2cqw;background:rgba(255,247,234,.08)}
 .seg button{flex:1;min-width:0;padding:1.5cqw .6cqw;border:0;border-radius:1.6cqw;background:transparent;
   color:rgba(255,247,234,.75);font-size:2.7cqw;font-weight:700;cursor:pointer;transition:background .15s,color .15s}
@@ -286,6 +288,11 @@ button{font-family:inherit}
     radial-gradient(circle at 50% 46%,rgba(255,86,70,.10) 0 12%,rgba(18,7,28,.22) 44%,rgba(8,3,15,.72) 100%),
     repeating-conic-gradient(from 0deg at 50% 46%,rgba(255,224,102,.09) 0 2deg,transparent 2deg 12deg)}
 #rageFx.show{opacity:1;animation:rageShade 2s ease both}
+#rageFx.doom{background:
+    radial-gradient(circle at 50% 46%,rgba(255,190,50,.18) 0 12%,rgba(22,10,4,.38) 46%,rgba(5,3,8,.86) 100%),
+    repeating-conic-gradient(from 0deg at 50% 46%,rgba(255,173,45,.12) 0 2deg,transparent 2deg 12deg)}
+#rageFx.doom .rage-burst{filter:hue-rotate(28deg) saturate(1.18)}
+#rageFx.doom .rage-copy b{color:#FFF0B6;text-shadow:0 1cqw 0 #2B1206,0 0 2.4cqw #FFB135,0 0 6cqw rgba(255,102,21,.95)}
 #rageFx .rage-burst{position:absolute;left:50%;top:46%;width:104cqw;aspect-ratio:1;transform:translate(-50%,-50%) scale(.2) rotate(-18deg);
   opacity:0;background:conic-gradient(from 15deg,transparent 0 7%,rgba(255,92,67,.9) 7.5% 8.5%,transparent 9% 19%,rgba(255,221,96,.82) 19.5% 20.5%,transparent 21% 35%,rgba(177,82,255,.7) 35.5% 36.5%,transparent 37% 100%);
   border-radius:50%;mix-blend-mode:screen;animation:rageBurst 2s cubic-bezier(.16,.84,.24,1) both}
@@ -340,7 +347,7 @@ button{font-family:inherit}
 .name-card .tip{margin-top:2.4cqw;text-align:left}
 @keyframes nameShake{25%{transform:translateX(-1.2cqw)}75%{transform:translateX(1.2cqw)}}
 
-/* ---------------- 三档独立榜单 ---------------- */
+/* ---------------- 四档独立榜单 ---------------- */
 .leader-card{position:relative;overflow:hidden;isolation:isolate;padding-top:4.8cqw;
   background:linear-gradient(155deg,#FFFDF5 0%,#FFF2D8 54%,#F7E4C6 100%)}
 .leader-card::before{content:'';position:absolute;inset:0;z-index:-2;opacity:.5;
@@ -468,6 +475,54 @@ button{font-family:inherit}
 #ovRecords.board-hard .empty-board b{color:#FFF1D0}
 #ovRecords.board-hard .big.alt{background:linear-gradient(180deg,#FFCF66,#EF513C);color:#2A0B15;border-color:#2A0B15}
 
+/* 末日：黑金Hourglass，前10层下收、后10层上放 */
+#ovRecords.board-doom{background:radial-gradient(circle at 50% 24%,rgba(255,164,42,.20),rgba(10,5,5,.90) 56%,rgba(3,2,6,.98))}
+#ovRecords.board-doom .leader-card{color:#FFF4D7;border-color:#F0A33B;
+  background:
+    linear-gradient(135deg,rgba(255,197,74,.14),transparent 30%),
+    radial-gradient(circle at 82% 10%,rgba(255,91,38,.24),transparent 28%),
+    linear-gradient(150deg,#16100A 0%,#2A170C 48%,#0D0A0B 100%);
+  box-shadow:0 1.5cqw 0 #070404,0 0 0 .65cqw rgba(255,183,70,.56),0 0 6cqw rgba(255,126,24,.64)}
+#ovRecords.board-doom .leader-card::before{opacity:.9;background:
+  linear-gradient(65deg,transparent 44%,rgba(255,196,82,.08) 45% 46%,transparent 47% 53%,rgba(255,196,82,.08) 54% 55%,transparent 56%),
+  radial-gradient(circle at 12% 18%,rgba(255,204,96,.34) 0 1.2cqw,transparent 1.3cqw),
+  radial-gradient(circle at 88% 22%,rgba(255,92,38,.34) 0 1.8cqw,transparent 1.9cqw)}
+#ovRecords.board-doom .leader-card::after{opacity:1;
+  background:linear-gradient(90deg,transparent,rgba(255,235,164,.46),rgba(255,113,43,.28),transparent);
+  animation:doomSweep 5.2s ease-in-out infinite}
+#ovRecords.board-doom .board-head{padding-top:.5cqw}
+#ovRecords.board-doom .board-head::before{content:'♛';position:absolute;left:50%;top:-3.4cqw;transform:translateX(-50%) scale(1.3);
+  color:#FFE177;font-size:4.3cqw;text-shadow:0 0 1.6cqw #FF8B2E,0 0 3cqw #FF4F22;animation:doomFloat 2s ease-in-out infinite}
+#ovRecords.board-doom .board-kicker{color:#FFBE68}
+#ovRecords.board-doom .board-kicker{letter-spacing:.24em;text-shadow:0 0 1.4cqw rgba(255,139,45,.72)}
+#ovRecords.board-doom .board-head h2{color:#FFE7A2;
+  background:linear-gradient(100deg,#FFF4B6 0%,#FFC052 28%,#FF6B2F 50%,#FFF4B6 72%,#F6A33D 100%);
+  background-size:260% 100%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;
+  filter:drop-shadow(0 .4cqw 0 #4C1E0E) drop-shadow(0 0 1.8cqw rgba(255,126,31,.74));
+  animation:doomTitle 2.8s linear infinite}
+#ovRecords.board-doom .rec-seg{background:rgba(0,0,0,.42)}
+#ovRecords.board-doom .rec-seg button{color:#DBB988}
+#ovRecords.board-doom .rec-seg button.on{background:linear-gradient(180deg,#FFE081,#E87926 58%,#8D3118);color:#2A1007;box-shadow:0 0 2cqw rgba(255,150,42,.58)}
+#ovRecords.board-doom .rec-kind{background:rgba(0,0,0,.34)}
+#ovRecords.board-doom .rec-kind button{color:#E0BE90!important}
+#ovRecords.board-doom .rec-kind button.on{background:linear-gradient(180deg,#FFE087,#E47526);color:#281108!important}
+#ovRecords.board-doom .leader-table{background:rgba(7,4,3,.68);border-color:rgba(255,169,66,.31);
+  box-shadow:inset 0 1.2cqw 3cqw rgba(0,0,0,.54),0 0 2.4cqw rgba(255,126,31,.20)}
+#ovRecords.board-doom .leader-table th{color:#E7AA6B}
+#ovRecords.board-doom .leader-table td{border-color:rgba(255,163,74,.14);color:#FFF1D8}
+#ovRecords.board-doom .player-cell{color:#FFF7E9}
+#ovRecords.board-doom .energy-cell{color:#FFD15E;text-shadow:0 0 1.4cqw rgba(255,151,44,.65)}
+#ovRecords.board-doom .time-cell{color:#F5BE83}
+#ovRecords.board-doom .leader-table tr.podium td{background:linear-gradient(90deg,rgba(255,191,64,.22),rgba(255,94,34,.06) 48%,transparent)}
+#ovRecords.board-doom .leader-table tr.podium td{animation:doomPodium 2.6s ease-in-out infinite}
+#ovRecords.board-doom .leader-table tr.silver td{background:linear-gradient(90deg,rgba(224,233,242,.18),rgba(255,255,255,.02))}
+#ovRecords.board-doom .leader-table tr.bronze td{background:linear-gradient(90deg,rgba(255,142,72,.19),rgba(255,255,255,.02))}
+#ovRecords.board-doom .leader-table tr.mine td{background-color:rgba(255,134,41,.13)}
+#ovRecords.board-doom .medal-logo{filter:drop-shadow(0 .5cqw .7cqw rgba(0,0,0,.62)) drop-shadow(0 0 1.5cqw rgba(255,154,42,.72))}
+#ovRecords.board-doom .note,#ovRecords.board-doom .empty-board{color:#D7B995}
+#ovRecords.board-doom .empty-board b{color:#FFF0C8}
+#ovRecords.board-doom .big.alt{background:linear-gradient(180deg,#FFDF82,#EB7927 62%,#8A2B18);color:#2A1007;border-color:#2A1007}
+
 /* 外挂耻辱榜：黑红警戒、扫描线与故障字，正式榜的金银铜奖牌不在此复用 */
 #ovRecords.is-infamous{background:radial-gradient(circle at 50% 24%,rgba(255,32,62,.20),rgba(10,2,7,.90) 56%,rgba(2,1,5,.98))}
 #ovRecords.is-infamous .leader-card{color:#FFE9E5;border-color:#FF304C;
@@ -510,10 +565,15 @@ button{font-family:inherit}
 .hell-sparks i:nth-child(1){left:8%;animation-delay:-.3s}.hell-sparks i:nth-child(2){left:25%;animation-delay:-2s}
 .hell-sparks i:nth-child(3){left:43%;animation-delay:-1.1s}.hell-sparks i:nth-child(4){left:62%;animation-delay:-2.5s}
 .hell-sparks i:nth-child(5){left:79%;animation-delay:-.7s}.hell-sparks i:nth-child(6){left:92%;animation-delay:-1.7s}
-#ovRecords:not(.board-hard) .hell-sparks{display:none}
+#ovRecords:not(.board-hard):not(.board-doom) .hell-sparks{display:none}
 @keyframes hellSweep{0%,18%{left:-40%;opacity:0}32%{opacity:.38}60%{left:118%;opacity:0}100%{left:118%;opacity:0}}
 @keyframes hellTitle{to{background-position:-240% 0}}
 @keyframes crownFloat{50%{transform:translateX(-50%) translateY(-.7cqw) scale(1.32) rotate(3deg)}}
+@keyframes doomSweep{0%,14%{left:-42%;opacity:0}28%{opacity:.5}58%{left:120%;opacity:0}100%{left:120%;opacity:0}}
+@keyframes doomTitle{to{background-position:-260% 0}}
+@keyframes doomFloat{50%{transform:translateX(-50%) translateY(-.8cqw) scale(1.42) rotate(-4deg);
+  filter:drop-shadow(0 0 1.2cqw #FFBE4C)}}
+@keyframes doomPodium{50%{filter:brightness(1.16);box-shadow:inset 0 .45cqw 0 rgba(255,197,84,.36)}}
 @keyframes ember{0%{opacity:0;transform:translateY(0) scale(.4)}14%{opacity:1}100%{opacity:0;transform:translateY(-76cqh) translateX(4cqw) scale(.1)}}
 @keyframes shameScan{0%{transform:translateY(-220%)}100%{transform:translateY(220%)}}
 @keyframes shameGlitch{0%,88%,100%{background-position:0 0;transform:none}90%{background-position:35% 0;transform:translateX(-.5cqw)}

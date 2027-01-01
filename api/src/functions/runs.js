@@ -16,6 +16,7 @@ const {
   MAX_LAYER,
   MAX_AIM_MS,
   buildChallenge,
+  layerGoal,
   replayRun
 } = require('../lib/gameplay');
 const { analyzeRun, normalizeTelemetry } = require('../lib/behavior');
@@ -32,7 +33,7 @@ const MIN_LAYER_CHECKPOINT_MS = 350;
 const MIN_RAGE_CHECKPOINT_MS = 2200;
 const MIN_CLEAR_MS = 5000;
 const MAX_TIMING_TOLERANCE_MS = 1200;
-const DIFFICULTIES = new Set(['easy', 'normal', 'hard']);
+const DIFFICULTIES = new Set(['easy', 'normal', 'hard', 'doom']);
 const CHARACTERS = new Set(['turtle', 'duck']);
 const THEMES = new Set(['park', 'candy', 'night']);
 
@@ -205,6 +206,7 @@ async function handleCheckpoint(request) {
     const now = Date.now();
     if (now > Number(session.expiresAt)) return response(410, { ok: false, error: '本局校验已过期，请重新开始' });
     const { inputs, receipts, telemetry } = parseSession(session);
+    if (layer >= layerGoal(session.difficulty)) return response(400, { ok: false, error: '操作层数无效' });
     if (layer !== inputs.length) return response(409, { ok: false, error: '操作顺序无效' });
 
     const previousAt = receipts.length ? receipts[receipts.length - 1] : Number(session.startedAt);
@@ -266,7 +268,7 @@ async function handleVerify(request) {
     if (now > Number(session.expiresAt)) return response(410, { ok: false, error: '本局校验已过期，请重新开始' });
 
     const { inputs, telemetry } = parseSession(session);
-    if (inputs.length !== MAX_LAYER) return response(422, { ok: false, error: '操作记录不完整' });
+    if (inputs.length !== layerGoal(session.difficulty)) return response(422, { ok: false, error: '操作记录不完整' });
     if (now - Number(session.startedAt) < MIN_CLEAR_MS) return response(422, { ok: false, error: '通关时间不符合游戏规则' });
 
     const challenge = JSON.parse(session.challenge || '{}');

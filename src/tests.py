@@ -61,15 +61,21 @@ async def flow(p):
         print('[整局]', theme, diff, size, '截图', len(S), '张 | 失败局:', fail.split('\n')[0], '| 通关:', win.replace('\n', ' '), '| 榜单', n, '条 | 错误', L); await b.close()
 
 async def records(p):
-    """三次通关留名 → 刷新 → 三个榜单条目仍在，并且按难度隔离"""
+    """四次通关留名 → 刷新 → 四个榜单条目仍在，并且按难度隔离"""
     b, g, L = await page(p, (540, 980)); R = []
-    for _ in range(3):
+    diffs = ['easy', 'normal', 'hard', 'doom']
+    for _ in range(4):
         await g.goto(URL + '?debug=1&offline=1'); await g.wait_for_timeout(300); n = await g.evaluate("()=>JSON.parse(localStorage.getItem('%s')||'[]').filter(r=>r.version===3).length" % REC)
-        await g.evaluate("i=>{const D=__dbg;D.G.diff=['easy','normal','hard'][i];D.G.layer=10;D.G.perfects=8;D.G.bestCombo=5;D.G.runMs=70000+i*5000;D.G.coverages=i===1?[.8,...Array(9).fill(1)]:Array(10).fill(1);D.finish('jackpot',{amount:1200,jack:true,superJack:false})}", _)
+        await g.evaluate("""i=>{const D=__dbg,d=['easy','normal','hard','doom'][i],n=d==='doom'?20:10;
+          D.G.diff=d;D.G.layer=n;D.G.perfects=n-2;D.G.bestCombo=5;D.G.runMs=70000+i*5000;
+          D.G.coverages=i===1?[.8,...Array(n-1).fill(1)]:Array(n).fill(1);
+          D.finish('jackpot',{amount:1200,jack:true,superJack:false})}""", _)
         await g.fill('#playerNameInput', '玩家' + str(_)); await g.click('#btnSubmitName'); await g.wait_for_timeout(100)
+        if _ == 3:
+            await g.wait_for_timeout(250); await g.screenshot(path=f'{OUT}/board_doom_{BR}.png')
         R.append((n, await g.evaluate("()=>JSON.parse(localStorage.getItem('%s')||'[]').filter(r=>r.version===3).length" % REC)))
-    counts = await g.evaluate("()=>{const a=JSON.parse(localStorage.getItem('%s')||'[]');return ['easy','normal','hard'].map(d=>a.filter(r=>r.version===3&&r.diff===d).length)}" % REC)
-    print('[榜单] 提交前后:', R, '三档条目:', counts, '通过' if counts == [1, 1, 1] else '失败', ' 错误', L); await b.close()
+    counts = await g.evaluate("()=>{const a=JSON.parse(localStorage.getItem('%s')||'[]');return ['easy','normal','hard','doom'].map(d=>a.filter(r=>r.version===3&&r.diff===d).length)}" % REC)
+    print('[榜单] 提交前后:', R, '四档条目:', counts, '通过' if counts == [1, 1, 1, 1] else '失败', ' 错误', L); await b.close()
 
 async def human(p):
     """线上留名路径：服务器回放完成后直接填名上榜，不请求 Cloudflare"""
@@ -109,7 +115,7 @@ async def human(p):
     await b.close()
 
 async def anticheat(p):
-    """行为遥测随真实落子发送；三档榜单可分别切到外挂耻辱榜并展示隔离原因"""
+    """行为遥测随真实落子发送；各档榜单可分别切到外挂耻辱榜并展示隔离原因"""
     b, g, L = await page(p, (480, 900))
     checkpoints = []
     async def route(r):
@@ -182,6 +188,66 @@ async def mutation(p):
           '尺寸档:', sorted(set(item['w'] for item in samples)), '通过' if ok else '失败', '错误', L)
     await b.close()
 
+async def chaos(p):
+    """地狱第 9 只红龟只比第 8 只快一点，并平滑加减速，不做无法看清的高速抖动"""
+    b, g, L = await page(p, (480, 900))
+    await g.add_init_script("localStorage.setItem('%s',JSON.stringify({theme:'park',diff:'hard',coins:5,muted:true}))" % PREF)
+    await g.goto(URL + '?debug=1&offline=1'); await g.wait_for_timeout(450); await g.evaluate(JS_SET); await g.click('#btnStart')
+    for _ in range(8):
+        assert await until(g, READY), '没有等到可落子状态'
+        await g.evaluate("r=>__drop(r)", .975); await g.wait_for_timeout(140)
+    assert await until(g, "()=>__dbg.G.layer===8&&__dbg.G.state==='aim'&&__dbg.G.active&&__dbg.G.active.ready")
+    samples = []
+    for _ in range(78):
+        samples.append(await g.evaluate("()=>({t:performance.now(),p:__dbg.G.phase,r:__dbg.G.chaosRate})"))
+        await g.wait_for_timeout(50)
+    dt = (samples[-1]['t'] - samples[0]['t']) / 1000
+    cycles = (samples[-1]['p'] - samples[0]['p']) / dt
+    rates = [item['r'] for item in samples]
+    jumps = [abs(b['r'] - a['r']) for a, b in zip(samples, samples[1:])]
+    smooth = max(jumps) < .012
+    range_ok = min(rates) >= 1.0 and max(rates) <= 1.06 and max(rates) - min(rates) > .002
+    speed_ok = 1.80 <= cycles <= 2.12
+    ok = smooth and range_ok and speed_ok and not L
+    await g.screenshot(path=f'{OUT}/chaos_{BR}.png')
+    print('[红龟节奏] 每秒胀缩:', round(cycles, 3), '倍率:', round(min(rates), 3), '-', round(max(rates), 3),
+          '最大平滑跳变:', round(max(jumps), 4), '通过' if ok else '失败', '错误', L)
+    await b.close()
+
+async def doom(p):
+    """末日 20 层：前 10 层同地狱，金龟后反转提示，第 11 只起必须更大并形成沙漏"""
+    b, g, L = await page(p, (480, 900))
+    await g.add_init_script("localStorage.setItem('%s',JSON.stringify({theme:'park',diff:'doom',coins:5,muted:true}))" % PREF)
+    await g.goto(URL + '?debug=1&offline=1'); await g.wait_for_timeout(450); await g.evaluate(JS_SET); await g.click('#btnStart')
+    for _ in range(9):
+        assert await until(g, READY), '没有等到末日前半段可落子状态'
+        await g.evaluate("r=>__drop(r)", .975); await g.wait_for_timeout(140)
+    assert await until(g, "()=>__dbg.G.layer===9&&__dbg.G.state==='aim'&&__dbg.G.active&&__dbg.G.active.ready")
+    await g.evaluate("r=>__drop(r)", .975)
+    assert await until(g, "()=>__dbg.G.state==='doom'"), '第 10 只后没有进入末日反转提示'
+    await g.wait_for_timeout(500)
+    title = await g.inner_text('#rageTitle'); copy = await g.inner_text('#rageCopy')
+    await g.screenshot(path=f'{OUT}/doom_turn_{BR}.png')
+    assert await until(g, "()=>__dbg.G.layer===10&&__dbg.G.state==='aim'&&__dbg.G.active&&__dbg.G.active.ready&&__dbg.G.active.w>__dbg.topT().w*1.03"), '第 11 只没有切换为反向更大目标'
+    await g.wait_for_timeout(120)
+    await g.screenshot(path=f'{OUT}/doom_reverse_{BR}.png')
+    for _ in range(10):
+        assert await until(g, READY), '没有等到末日后半段可落子状态'
+        await g.evaluate("r=>__drop(r)", 1.035); await g.wait_for_timeout(140)
+    assert await until(g, "()=>__dbg.G.layer===20&&__dbg.G.state==='wheel'", 12000), '末日没有完成 20 层'
+    result = await g.evaluate("""()=>({widths:__dbg.G.stack.map(t=>Math.round(t.w)),
+      energy:Math.round(__dbg.G.coverages.reduce((a,b)=>a+b,0)/__dbg.G.coverages.length*1000),
+      overflow:document.documentElement.scrollWidth>innerWidth||document.documentElement.scrollHeight>innerHeight})""")
+    widths = result['widths']
+    descending = all(widths[i] <= widths[i - 1] for i in range(1, 11))
+    ascending = all(widths[i] > widths[i - 1] for i in range(11, 21))
+    ok = '末日反转' in title and '必须比下面更大' in copy and descending and ascending \
+        and 900 <= result['energy'] <= 1000 and not result['overflow'] and not L
+    await g.screenshot(path=f'{OUT}/doom_clear_{BR}.png')
+    print('[末日沙漏] 提示:', title, '| 宽度:', widths, '| 能量:', result['energy'],
+          '通过' if ok else '失败', '错误', L)
+    await b.close()
+
 async def preview(p):
     """应用内预览：sandbox="allow-scripts" 的 srcdoc iframe，网络全部拦掉"""
     b, g, L = await page(p, (900, 900)); N = []
@@ -205,7 +271,7 @@ async def fps(p):
         await until(g, READY); print('[帧率]', size, 'x%d' % d, '标题', a, 'fps，九层塔', await g.evaluate(M, 150), 'fps（无显卡软件渲染）'); await b.close()
 
 async def main():
-    todo = sys.argv[1:] or ['real', 'flow', 'records', 'human', 'anticheat', 'mutation', 'preview', 'fps']
+    todo = sys.argv[1:] or ['real', 'flow', 'records', 'human', 'anticheat', 'mutation', 'chaos', 'doom', 'preview', 'fps']
     async with async_playwright() as p:
         for t in todo: await globals()[t](p)
 asyncio.run(main())

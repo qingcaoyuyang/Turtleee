@@ -91,6 +91,7 @@
             <button data-d="easy">小白</button>
             <button data-d="normal" class="on">噩梦</button>
             <button data-d="hard">地狱</button>
+            <button data-d="doom">末日</button>
           </div>
         </div>
         <div class="setting-row">
@@ -120,12 +121,13 @@
       <ol class="steps">
         <li><b>1</b><span id="helpSize">上方的乌龟会不停<b>变大变小</b>，大小看龟壳的宽度。</span></li>
         <li><b>2</b><span>在<b>比下面那只略小</b>的瞬间轻点画面，它就会落下来叠上去。</span></li>
-        <li><b>3</b><span>宽度<b>超过</b>下面那只 = 压不住，整局结束；小一点永远安全。</span></li>
+        <li><b>3</b><span>普通阶段<b>超过</b>下面那只会压不住；末日反转后则必须比下面至少大 3%。</span></li>
         <li><b>4</b><span>越接近 100% 越完美：<b>完美</b>会累积连击、彩票加成与转盘运气。</span></li>
-        <li><b>5</b><span>叠到第 5 只会进入<b>龟龟狂暴</b>；叠满 10 只就能抽<b>幸运转盘</b>抢奖池。</span></li>
-        <li><b>6</b><span>每局由服务器发放轨迹并校验操作；通关后按 10 只乌龟的总能量登上全服榜。</span></li>
+        <li><b>5</b><span>第 5 只会触发<b>龟龟狂暴</b>；普通难度叠满 10 层抽奖池。</span></li>
+        <li><b>6</b><span><b>末日</b>前 10 层同地狱；金龙龟之后反转，上层必须更大，一直叠到 20 层。</span></li>
+        <li><b>7</b><span>每局由服务器发放轨迹并校验操作；通关后按全部层的平均覆盖率换能量上榜。</span></li>
       </ol>
-      <p class="tip">每只限时 10 秒。噩梦第 7 只、地狱第 5 只开始加速；地狱末段还会乱速与变异闪烁。断网或本地练习成绩不会进入全服榜。</p>
+      <p class="tip">每只限时 10 秒。红龟会平滑加减速；末日第 11 层起必须比下面至少大 3%，上层越大越会损失能量。</p>
       <div class="row"><button class="big alt" id="btnHelpClose">明白了</button></div>
     </div>
   </div>
@@ -143,6 +145,7 @@
         <button data-d="easy">小白</button>
         <button data-d="normal" class="on">噩梦</button>
         <button data-d="hard">地狱</button>
+        <button data-d="doom">末日</button>
       </div>
       <div class="seg rec-kind" id="recBoardSeg" aria-label="榜单类型">
         <button data-b="main" class="on">正式榜</button>
@@ -183,7 +186,7 @@
       </label>
       <p class="name-error" id="nameError" role="alert" hidden>先写下名字，才能登上榜单。</p>
       <button class="big name-submit" id="btnSubmitName">写下名字，登上榜单</button>
-      <p class="tip">同一难度按 10 只乌龟的覆盖率总能量排名：每只 100% 计 100 能量，满分 1000；同能量再比用时。</p>
+      <p class="tip">同一难度按每层平均覆盖率换算能量：全部完美为 1000，某一层 80% 会按层数比例扣分；同能量再比用时。</p>
     </div>
   </div>
 
@@ -191,9 +194,9 @@
   <div id="rageFx" aria-live="polite" aria-atomic="true" hidden>
     <div class="rage-burst" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <div class="rage-copy">
-      <span>5TH LAYER BREAK</span>
-      <b>龟龟狂暴了！</b>
-      <small>速度失控 · 继续冲顶</small>
+      <span id="rageKicker">5TH LAYER BREAK</span>
+      <b id="rageTitle">龟龟狂暴了！</b>
+      <small id="rageCopy">速度失控 · 继续冲顶</small>
     </div>
   </div>
 

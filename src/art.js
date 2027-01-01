@@ -979,7 +979,7 @@ function auraSprite(u, R) {
 }
 function characterSprite(t, th, time) {
   const u = Math.round(t.w);
-  const bucket = t.tier === 10 ? Math.floor(time * 3) : 0;   // 只有金龙龟的皇冠会闪
+  const bucket = t.tier >= 10 ? Math.floor(time * 3) : 0;   // 金龙龟及其后的末日金龟皇冠会闪
   const kind = t.kind === 'duck' ? 'duck' : 'turtle';
   const key = kind + '|' + th.key + '|' + t.tier + '|' + u + '|' + (t.expr || 'idle') + '|' + (t.blink > 0 ? 1 : 0) + '|' + bucket;
   let sp = SPRITES.get(key);
@@ -1488,9 +1488,11 @@ function coasterTrain(ctx, time, theme) {
 }
 
 /* 瞄准辅助：目标宽度托架 */
-function guide(ctx, belowW, landY, activeW, ratio, perfectWin, time, warn, fromY) {
+function guide(ctx, belowW, landY, activeW, ratio, perfectWin, time, warn, fromY, minRatio) {
   const E = belowW * 0.5, y = landY + CH.rimY * activeW;
-  const good = ratio <= 1.0005, perf = ratio >= perfectWin && good;
+  const reverse = minRatio > 1;
+  const good = reverse ? ratio >= minRatio - 0.003 : ratio <= 1.0005;
+  const perf = reverse ? good && ratio <= minRatio + 0.02 : ratio >= perfectWin && good;
   const col = !good ? '#FF5A6A' : perf ? '#57E08A' : '#FFFFFF';
   const topY = fromY == null ? y - belowW * 0.30 : fromY;
   ctx.save();

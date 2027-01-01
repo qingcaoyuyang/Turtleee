@@ -13,7 +13,9 @@ const easeOutBack = x => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math
 const VW = 480, VH = 900, W0 = 220, CAM0 = -640;
 const HOVER = 90;          // 悬停的乌龟离塔顶多高
 const FOLLOW = 446;        // 塔顶最高只升到离画面上沿这么远，再叠镜头就跟着上移
-const MAX_LAYER = 10, MIN_FRAC = 0.24, MAX_MUL = 1.06, OVER_TOL = 1.005;
+const NORMAL_GOAL = 10, DOOM_GOAL = 20, DOOM_TURN_LAYER = 10;
+const MAX_LAYER = DOOM_GOAL, MIN_FRAC = 0.24, MAX_MUL = 1.06, DOOM_MAX_MUL = 1.50, OVER_TOL = 1.005;
+const REVERSE_MIN = 1.03, REVERSE_TOL = 0.003, REVERSE_PERFECT = 1.05;
 let W = 1, H = 1, DPR = 1, S = 1, OY = 0;
 
 function resize() {
@@ -30,6 +32,7 @@ function resize() {
 window.addEventListener('resize', resize);
 
 /* ---------- 配置 ---------- */
+const hardSpeedAt = n => n < 5 ? 1.00 : Math.max(0.42, 0.92 - (n - 5) * 0.10);
 const DIFFS = {
   easy: {
     name: '小白', speedAt: () => 1.00, perfect: 0.940, blindFrom: null, jackW: 1.0,
@@ -41,9 +44,14 @@ const DIFFS = {
     note: '噩梦：第 7 只起逐只加速，终速为旧街机 1.6 倍'
   },
   hard: {
-    name: '地狱', speedAt: n => n < 5 ? 1.00 : Math.max(0.42, 0.92 - (n - 5) * 0.10),
+    name: '地狱', speedAt: hardSpeedAt,
     perfect: 0.965, blindFrom: 7, jackW: 0.48,
-    note: '地狱：第 5 只起加速，第 9 只乱速，第 10 只变异闪烁'
+    note: '地狱：第 5 只起加速，红龟平滑加减速，金龙龟变异闪烁'
+  },
+  doom: {
+    name: '末日', speedAt: n => n <= NORMAL_GOAL ? hardSpeedAt(n) : Math.max(0.30, 0.42 - (n - NORMAL_GOAL) * 0.012),
+    perfect: 0.965, blindFrom: 7, jackW: 0.40,
+    note: '末日：前 10 层同地狱；金龙后反转叠 20 层，上层必须更大且逐层提速'
   }
 };
 const LADDER = [5, 10, 20, 50, 60, 120, 200, 300, 500];
@@ -67,8 +75,8 @@ const RECORD_VERSION = 3;
 const LEADERBOARD_API = 'https://turtleee-api.azurewebsites.net/api/leaderboard';
 const RUNS_API = 'https://turtleee-api.azurewebsites.net/api/runs';
 const OFFLINE_BOARD = location.search.indexOf('offline') >= 0;
-const BOARD_KEYS = ['easy', 'normal', 'hard'];
-const MAX_BEHAVIOR_EVENTS = 64;
+const BOARD_KEYS = ['easy', 'normal', 'hard', 'doom'];
+const MAX_BEHAVIOR_EVENTS = 32;
 
 /* ---------- 全局状态 ---------- */
 const G = {
@@ -77,12 +85,14 @@ const G = {
   boards: {
     easy: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
     normal: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
-    hard: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null }
+    hard: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
+    doom: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null }
   },
   shameBoards: {
     easy: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
     normal: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
-    hard: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null }
+    hard: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null },
+    doom: { records: [], total: 0, loaded: false, loading: false, error: '', promise: null }
   },
   boardMine: {}, submittingName: false,
   stack: [], active: null, falling: null, demo: null, demoPhase: 0, demoK: 0,
@@ -92,7 +102,7 @@ const G = {
   runRequestError: null, rankedEligible: false, verifiedRun: null, verifiedRunPromise: null, runVerificationError: null,
   behaviorStart: 0, behaviorEvents: [], behaviorLastMove: -1,
   meterVisible: false, meterR: 1, meterBeat: 0,
-  chaosRate: 1, chaosTarget: 1, chaosLeft: 0, chaosBeat: 0,
+  chaosRate: 1, chaosFrom: 1, chaosTarget: 1, chaosLeft: 0, chaosTotal: 1, chaosBeat: 0,
   cam: CAM0, camT: CAM0, shake: 0, flash: 0, beatFlash: 0, time: 0, resultReady: false,
   particles: [], popups: [], rings: [], confetti: [], timers: []
 };
@@ -100,12 +110,17 @@ const diff = () => DIFFS[G.diff];
 const theme = () => A.THEMES[G.theme];
 const cfg = (layer = G.layer) => LAYERS[Math.min(layer, LAYERS.length - 1)];
 const topT = () => G.stack[G.stack.length - 1];
-const mutationMode = (layer = G.layer) => G.diff === 'hard' && layer === MAX_LAYER - 1;
-const blind = () => mutationMode() || (diff().blindFrom != null && G.layer >= diff().blindFrom);
-const luckOf = () => clamp(G.perfects / MAX_LAYER, 0, 1);
+const goalNow = (d = G.diff) => d === 'doom' ? DOOM_GOAL : NORMAL_GOAL;
+const doomReverse = (layer = G.layer) => G.diff === 'doom' && layer >= DOOM_TURN_LAYER;
+const chaosMode = (layer = G.layer) => (G.diff === 'hard' || G.diff === 'doom') && layer === NORMAL_GOAL - 2;
+const mutationMode = (layer = G.layer) => (G.diff === 'hard' || G.diff === 'doom') && layer === NORMAL_GOAL - 1;
+const blind = () => doomReverse() ? false : (mutationMode() || (diff().blindFrom != null && G.layer >= diff().blindFrom));
+const luckOf = () => clamp(G.perfects / goalNow(), 0, 1);
 const levelValue = n => n <= 0 ? 0 : LADDER[Math.min(n, 9) - 1];
-const maxMul = () => G.layer === 0 ? 1.0 : MAX_MUL;
-const baseRate = (layer = G.layer) => 1 / (cfg(layer).period * diff().speedAt(layer + 1));
+const maxMul = () => doomReverse() ? DOOM_MAX_MUL : (G.layer === 0 ? 1.0 : MAX_MUL);
+const baseRate = (layer = G.layer) => chaosMode(layer)
+  ? chaosBaseRate(layer) * G.chaosRate
+  : 1 / (cfg(layer).period * diff().speedAt(layer + 1));
 const stackTopY = () => { const t = topT(); return t.y - A.topOf(t); };
 const landingY = (below, w) => below.y - A.stackDY(below, w);
 function browserSignals() {
@@ -159,15 +174,28 @@ function shapeS(mode, p) {
 }
 function widthAt(p) { const lo = W0 * MIN_FRAC, hi = W0 * maxMul(); return lo + (hi - lo) * shapeS(cfg().mode, frac(p)); }
 const CHAOS_LAMBDA = 0.018;
+const CHAOS_RATES = [1.00, 1.02, 1.04, 1.06];
+const CHAOS_START_RATE = 1.02;
+function chaosBaseRate(layer = G.layer) {
+  return 1 / (LAYERS[NORMAL_GOAL - 3].period * diff().speedAt(NORMAL_GOAL - 2));
+}
 function chaosPhaseAt(ms, chaos) {
-  if (!chaos || !Array.isArray(chaos.intervals) || !chaos.intervals.length) return ms * 0.68;
+  if (!chaos || !Array.isArray(chaos.intervals) || !chaos.intervals.length) return ms * CHAOS_START_RATE;
   let elapsed = Math.max(0, ms), phase = 0;
   for (const interval of chaos.intervals) {
     if (elapsed <= interval.startMs) break;
     const duration = Math.min(elapsed, interval.endMs) - interval.startMs;
     if (duration <= 0) continue;
-    const decay = Math.exp(-CHAOS_LAMBDA * duration);
-    phase += interval.targetRate * duration + (interval.fromRate - interval.targetRate) * (1 - decay) / CHAOS_LAMBDA;
+    if (interval.shape === 'smooth' || chaos.version === 2) {
+      const total = Math.max(1, interval.endMs - interval.startMs);
+      const progress = clamp(duration / total, 0, 1);
+      phase += interval.fromRate * duration
+        + (interval.targetRate - interval.fromRate) * total
+        * (Math.pow(progress, 3) - 0.5 * Math.pow(progress, 4));
+    } else {
+      const decay = Math.exp(-CHAOS_LAMBDA * duration);
+      phase += interval.targetRate * duration + (interval.fromRate - interval.targetRate) * (1 - decay) / CHAOS_LAMBDA;
+    }
     if (elapsed <= interval.endMs) return phase;
   }
   const last = chaos.intervals[chaos.intervals.length - 1];
@@ -184,8 +212,8 @@ function mutationAtAimTime(ms, mutation) {
 }
 function phaseAtAimTime(ms) {
   const challenge = G.runSession && G.runSession.challenge;
-  if (G.diff === 'hard' && G.layer === MAX_LAYER - 2 && challenge && challenge.chaos) {
-    return chaosPhaseAt(ms, challenge.chaos);
+  if (chaosMode() && challenge && challenge.chaos) {
+    return chaosPhaseAt(ms, challenge.chaos) * chaosBaseRate();
   }
   return ms * baseRate();
 }
@@ -287,9 +315,9 @@ function musicTick(dt) {
 function playStep(k, t, sd) {
   if (!AU.musicOn || G.time < MU.silentUntil) return;
   const s = ((k % 16) + 16) % 16, bar = ((Math.floor(k / 16) % 4) + 4) % 4;
-  const L = Math.min(G.layer, MAX_LAYER - 1);
+  const L = Math.min(G.layer, goalNow() - 1);
   const inten = (G.state === 'title' || G.state === 'result') ? 0 : L <= 2 ? 1 : L <= 5 ? 2 : 3;
-  const shift = G.state === 'wheel' ? 5 : [0, 0, 2, 2, 3, 3, 5, 5, 7, 0][L];
+  const shift = G.state === 'wheel' ? 5 : [0, 0, 2, 2, 3, 3, 5, 5, 7, 0][L % 10];
   const R = 261.63 * Math.pow(2, shift / 12), f = n => R * Math.pow(2, n / 12);
   const ch = CHORDS[bar];
   if (s === 0) ch.forEach((n, i) => tone('sine', f(n) / 2, t, sd * 12, 0.035, AU.mus, { att: sd * 3 }));
@@ -328,17 +356,20 @@ function drawSky(th, alt) {
 
 function buildLadder() {
   rungsEl.innerHTML = '';
-  for (let i = 1; i <= MAX_LAYER; i++) {
+  const goal = goalNow();
+  rungsEl.hidden = goal > NORMAL_GOAL;
+  if (rungsEl.hidden) return;
+  for (let i = 1; i <= goal; i++) {
     const d = document.createElement('div');
     const R = A.rosterOf(G.char)[i];
-    d.className = 'rung' + (i === MAX_LAYER ? ' top' : '');
+    d.className = 'rung' + (i === goal ? ' top' : '');
     d.style.setProperty('--c1', A.tint(R.head, 0.30));
     d.style.setProperty('--c2', A.shade(R.head, 0.12));
     const c = document.createElement('canvas'); c.width = 132; c.height = 102;
     A.portrait(c.getContext('2d'), c.width, c.height, i, theme(), G.char);
     const em = document.createElement('em');
-    em.textContent = i === MAX_LAYER ? '奖池' : levelValue(i);
-    if (i === MAX_LAYER) em.style.fontSize = '3.2cqw';
+    em.textContent = i === goal ? '奖池' : levelValue(i);
+    if (i === goal) em.style.fontSize = '3.2cqw';
     d.appendChild(c); d.appendChild(em);
     rungsEl.appendChild(d);
   }
@@ -353,7 +384,9 @@ function updateLadder() {
 }
 function updateHUD() {
   $('coins').textContent = G.coins; $('tickets').textContent = G.tickets;
-  $('diffTag').textContent = diff().name + ' · ' + theme().name;
+  $('diffTag').textContent = G.diff === 'doom'
+    ? '末日 · ' + G.layer + '/' + goalNow()
+    : diff().name + ' · ' + theme().name;
   $('plaqueTxt').textContent = G.coins > 0 ? 'FREE PLAY' : 'INSERT COIN';
   $('plaque').classList.toggle('coin', G.coins <= 0);
   const cb = $('combo');
@@ -416,7 +449,8 @@ function saveLocalRecord(r) {
   try { localStorage.setItem(REC_KEY, JSON.stringify(G.records)); } catch (e) { }
 }
 function energyFromCoverages(coverages) {
-  return Math.round((coverages || []).slice(0, MAX_LAYER).reduce((sum, value) => sum + clamp(Number(value) || 0, 0, 1), 0) * 100);
+  const list = (coverages || []).slice(0, MAX_LAYER).map(value => clamp(Number(value) || 0, 0, 1));
+  return list.length ? Math.round(list.reduce((sum, value) => sum + value, 0) / list.length * 1000) : 0;
 }
 function rankRecordList(records) {
   return records.slice().sort((a, b) =>
@@ -609,13 +643,15 @@ function renderRecords() {
   if (mine && !list.some(record => record.id === mine.id)) list.push(mine);
   const empty = $('recEmpty'), retry = $('btnRecRetry');
   const board = $('ovRecords');
-  board.classList.remove('board-easy', 'board-normal', 'board-hard', 'is-infamous');
+  board.classList.remove('board-easy', 'board-normal', 'board-hard', 'board-doom', 'is-infamous');
   board.classList.add('board-' + G.recView);
   board.classList.toggle('is-infamous', shame);
   rows.innerHTML = '';
   $('recKicker').textContent = shame
     ? 'WALL OF SHAME · BEHAVIOR ISOLATION'
-    : G.recView === 'hard' ? 'HELL ARCHIVE · 10F CLEAR' : G.recView === 'normal' ? 'NIGHTMARE LEAGUE · 10F CLEAR' : 'ROOKIE LEAGUE · 10F CLEAR';
+    : G.recView === 'doom' ? 'DOOM HOURGLASS · 20F CLEAR'
+      : G.recView === 'hard' ? 'HELL ARCHIVE · 10F CLEAR'
+        : G.recView === 'normal' ? 'NIGHTMARE LEAGUE · 10F CLEAR' : 'ROOKIE LEAGUE · 10F CLEAR';
   $('recTitle').textContent = DIFFS[G.recView].name + (shame ? ' · 外挂耻辱榜' : '通关榜');
   $('shameNotice').hidden = !shame;
   $('recHeader4').textContent = shame ? '隔离原因' : '完美';
@@ -664,7 +700,7 @@ function renderRecords() {
       const reasons = Array.isArray(r.reasons) && r.reasons.length ? r.reasons : ['多信号自动化行为隔离'];
       fourth.textContent = reasons.slice(0, 2).join('；') + (reasons.length > 2 ? '（共 ' + reasons.length + ' 项）' : '');
     } else {
-      fourth.textContent = r.perfects + '/' + MAX_LAYER;
+      fourth.textContent = r.perfects + '/' + goalNow(r.difficulty);
     }
     tr.append(rank, name, energy, fourth, time);
     rows.appendChild(tr);
@@ -710,7 +746,7 @@ function titleCam() {
 }
 function showTitle() {
   G.state = 'title'; G.timers = []; G.active = null; G.falling = null;
-  $('stage').classList.remove('is-raging'); $('rageFx').hidden = true; $('rageFx').classList.remove('show');
+  $('stage').classList.remove('is-raging', 'is-dooming'); $('rageFx').hidden = true; $('rageFx').classList.remove('show', 'doom');
   resetStack();
   const s1 = mkChar(W0 * 0.97, 1); s1.y = landingY(G.stack[0], s1.w); G.stack.push(s1);
   const s2 = mkChar(W0 * 0.94, 2); s2.y = landingY(s1, s2.w); G.stack.push(s2);
@@ -724,14 +760,14 @@ function startGame() {
   if (G.coins <= 0) { G.coins = 1; banner('免费投币 +1，开玩！'); }
   G.coins--; G.pool += 12; bumpPool();
   const playToken = ++G.playToken;
-  $('stage').classList.remove('is-raging'); $('rageFx').hidden = true; $('rageFx').classList.remove('show');
+  $('stage').classList.remove('is-raging', 'is-dooming'); $('rageFx').hidden = true; $('rageFx').classList.remove('show', 'doom');
   showOnly(null); $('ladder').hidden = false; $('hint').hidden = true; hideMeter();
   const b = mkChar(W0, 0); b.landY = 0; b.y = -430; b.vy = -60; b.sq = 1.06;
   G.stack = [b]; G.layer = 0; G.perfects = 0; G.combo = 0; G.bestCombo = 0; G.runMs = 0; G.coverages = [];
   G.aimTimeMs = 0; G.runSession = null; G.runSessionPromise = null; G.runInputs = []; G.runQueue = Promise.resolve();
   G.runRequestError = null; G.rankedEligible = OFFLINE_BOARD; G.verifiedRun = null; G.verifiedRunPromise = null; G.runVerificationError = null;
   G.active = null; G.falling = null; G.demo = null; G.timers = []; G.pendingRun = null; G.highlightRecordId = '';
-  G.chaosRate = 1; G.chaosTarget = 1; G.chaosLeft = 0; G.chaosBeat = 0;
+  G.chaosRate = 1; G.chaosFrom = 1; G.chaosTarget = 1; G.chaosLeft = 0; G.chaosTotal = 1; G.chaosBeat = 0;
   G.camT = CAM0; G.cam = CAM0; G.state = 'intro'; MU.silentUntil = 0;
   if (!OFFLINE_BOARD) {
     G.runSessionPromise = startVerifiedRun().then(session => {
@@ -782,20 +818,23 @@ function setMutation(a, animate) {
   a.mutNext = 0.70 + Math.random() * 0.65;
 }
 function updateChaos(dt) {
-  if (!(G.diff === 'hard' && G.layer === MAX_LAYER - 2)) {
-    G.chaosRate = 1; G.chaosTarget = 1; G.chaosLeft = 0;
+  if (!chaosMode()) {
+    G.chaosRate = 1; G.chaosFrom = 1; G.chaosTarget = 1; G.chaosLeft = 0; G.chaosTotal = 1;
     return;
   }
   G.chaosLeft -= dt;
   if (G.chaosLeft <= 0) {
-    const rates = [0.30, 0.52, 0.84, 1.24, 1.78];
-    let next = rates[Math.floor(Math.random() * rates.length)];
-    if (Math.abs(next - G.chaosTarget) < 0.12) next = rates[(rates.indexOf(next) + 2) % rates.length];
+    G.chaosFrom = G.chaosTarget;
+    let next = CHAOS_RATES[Math.floor(Math.random() * CHAOS_RATES.length)];
+    if (Math.abs(next - G.chaosFrom) < 0.015) next = CHAOS_RATES[(CHAOS_RATES.indexOf(next) + 1) % CHAOS_RATES.length];
     G.chaosTarget = next;
-    G.chaosLeft = 0.14 + Math.random() * 0.48;
+    G.chaosTotal = 0.90 + Math.random() * 0.70;
+    G.chaosLeft = G.chaosTotal;
     G.chaosBeat++;
   }
-  G.chaosRate += (G.chaosTarget - G.chaosRate) * (1 - Math.exp(-dt * 18));
+  const progress = clamp(1 - G.chaosLeft / G.chaosTotal, 0, 1);
+  const eased = progress * progress * (3 - 2 * progress);
+  G.chaosRate = G.chaosFrom + (G.chaosTarget - G.chaosFrom) * eased;
 }
 function spawn() {
   const L = cfg(), D = diff();
@@ -813,16 +852,24 @@ function spawn() {
     }
     a.w = a.mutW; a.expr = 'idle'; a.exprT = 0; a.paddle = 0;
   }
-  if (G.diff === 'hard' && G.layer === MAX_LAYER - 2) {
-    G.chaosRate = 0.68; G.chaosTarget = 0.68; G.chaosLeft = 0.12 + Math.random() * 0.24;
+  if (chaosMode()) {
+    G.chaosFrom = CHAOS_START_RATE;
+    let next = CHAOS_RATES[Math.floor(Math.random() * CHAOS_RATES.length)];
+    if (Math.abs(next - G.chaosFrom) < 0.015) next = CHAOS_RATES[(CHAOS_RATES.indexOf(next) + 1) % CHAOS_RATES.length];
+    G.chaosTarget = next;
+    G.chaosTotal = 0.90 + Math.random() * 0.70;
+    G.chaosLeft = G.chaosTotal;
+    G.chaosRate = G.chaosFrom;
   }
   G.state = 'aim'; alignMusic();
   setupMeter(); updateLadder(); updateTimer(10); $('hint').hidden = G.layer >= 3;
   let tip = L.tip;
-  if (G.diff === 'hard' && G.layer === MAX_LAYER - 2) tip = '节奏失控！靠猜也靠运气';
+  if (doomReverse()) tip = '反转叠法：这只必须比下面更大，速度会继续加快';
+  else if (chaosMode()) tip = '速度会平滑加快、再放慢，别跟固定节拍';
   else if (mutationMode()) tip = '变异龟！大小会突然闪烁';
   else if (blind() && G.layer === diff().blindFrom) tip = '盲叠模式：没有宽度提示了';
-  banner('第 ' + (G.layer + 1) + ' 只 · ' + A.rosterOf(G.char)[G.layer + 1].name + (tip ? ' · ' + tip : ''));
+  const roster = A.rosterOf(G.char), tier = Math.min(A.ROSTER.length - 1, G.layer + 1);
+  banner('第 ' + (G.layer + 1) + ' 只 · ' + roster[tier].name + (tip ? ' · ' + tip : ''));
 }
 function onBeat(big) {
   if (!AU.musicOn) SFX.metro(big, G.layer);
@@ -831,8 +878,7 @@ function onBeat(big) {
 }
 function advancePhase(ms) {
   const prev = G.phase;
-  const chaos = G.diff === 'hard' && G.layer === MAX_LAYER - 2 ? G.chaosRate : 1;
-  G.phase += ms * baseRate() * chaos;
+  G.phase += ms * baseRate();
   const h0 = Math.floor(prev * 2), h1 = Math.floor(G.phase * 2);
   if (h1 > h0) onBeat(h1 % 2 === 1);
 }
@@ -841,8 +887,7 @@ function dropNow(ts) {
   const below = topT(), D = diff();
   const tnow = performance.now(), t = (typeof ts === 'number' && ts > 0) ? Math.min(ts, tnow) : tnow;
   const extra = clamp(t - G.lastUpdate, -60, 60);
-  const chaos = G.diff === 'hard' && G.layer === MAX_LAYER - 2 ? G.chaosRate : 1;
-  const p = G.phase + extra * baseRate() * chaos;
+  const p = G.phase + extra * baseRate();
   const sampleMs = Math.round(Math.max(0, G.aimTimeMs + extra));
   let w;
   if (G.runSession && G.rankedEligible) {
@@ -858,8 +903,12 @@ function dropNow(ts) {
     queueRunCheckpoint(G.layer, aimMs);
   }
   let r = w / below.w, perfect = false;
-  if (r > 1 && r <= OVER_TOL) { w = below.w; r = 1; }
-  if (r <= 1 && r >= D.perfect) { perfect = true; w = Math.max(w, 0.975 * below.w); r = w / below.w; }
+  if (doomReverse()) {
+    perfect = r >= REVERSE_MIN - REVERSE_TOL && r <= REVERSE_PERFECT;
+  } else {
+    if (r > 1 && r <= OVER_TOL) { w = below.w; r = 1; }
+    if (r <= 1 && r >= D.perfect) { perfect = true; w = Math.max(w, 0.975 * below.w); r = w / below.w; }
+  }
   a.r = r; a.w = w; a.perfect = perfect; a.vy = -50; a.landY = landingY(below, a.w);
   if (a.y > a.landY - 1) a.y = a.landY - 1;
   setExpr(a, 'shock', 0.32); a.paddle = 1.4; a.sweat = 0; a.riskTarget = 0;
@@ -867,12 +916,14 @@ function dropNow(ts) {
 }
 function land() {
   const a = G.active, below = topT(), r = a.r;
-  if (r > OVER_TOL) return fail();
+  const reverseLayer = doomReverse();
+  if (reverseLayer ? r < REVERSE_MIN - REVERSE_TOL : r > OVER_TOL) return fail();
   a.sq = 0.74; a.sqv = 0; a.paddle = 0; below.sq = 0.90; below.sqv = 0;
   setExpr(a, a.perfect ? 'star' : 'happy', 1.3); setExpr(below, 'happy', 0.9);
   a.riskTarget = 0; a.look = 0;
   G.stack.push(a); G.active = null; G.layer++;
-  G.coverages.push(clamp(r, 0, 1));
+  const coverage = reverseLayer ? clamp(REVERSE_MIN / r, 0, 1) : clamp(r, 0, 1);
+  G.coverages.push(coverage);
   SFX.land(G.layer);
   let txt, col;
   if (a.perfect) {
@@ -881,16 +932,23 @@ function land() {
     burstStars(a); SFX.perfect(G.combo); G.flash = 0.22; confettiBurst(18); buzz(18);
   } else {
     G.combo = 0;
-    if (r >= 0.86) { txt = '很好'; col = '#C4F5CF'; }
-    else if (r >= 0.72) { txt = '还行'; col = '#FFE1B0'; }
-    else { txt = '太保守'; col = '#FFB199'; }
+    if (reverseLayer) {
+      if (coverage >= 0.94) { txt = '很好'; col = '#C4F5CF'; }
+      else if (coverage >= 0.85) { txt = '稍大'; col = '#FFE1B0'; }
+      else { txt = '长得太猛'; col = '#FFB199'; }
+    } else {
+      if (r >= 0.86) { txt = '很好'; col = '#C4F5CF'; }
+      else if (r >= 0.72) { txt = '还行'; col = '#FFE1B0'; }
+      else { txt = '太保守'; col = '#FFB199'; }
+    }
   }
   dust(a);
-  popup(txt, (r * 100).toFixed(1) + '%', 0, a.y - A.topOf(a) - 66, col);
+  popup(txt, (coverage * 100).toFixed(1) + '%', 0, a.y - A.topOf(a) - 66, col);
   G.shake = Math.max(G.shake, 0.13);
   G.state = 'settle'; hideMeter(); updateLadder(); updateHUD();
   if (G.layer === 5) after(0.62, startRage);
-  else if (G.layer >= MAX_LAYER) { beginRunVerification(); after(0.8, startWheel); }
+  else if (G.diff === 'doom' && G.layer === DOOM_TURN_LAYER) after(0.62, startDoomTurn);
+  else if (G.layer >= goalNow()) { beginRunVerification(); after(0.8, startWheel); }
   else after(0.44, spawn);
 }
 function fail() {
@@ -900,7 +958,8 @@ function fail() {
   a.dir = Math.random() < 0.5 ? -1 : 1; a.rot = 0; a.sweat = 1; a.paddle = 0; a.sq = 0.86;
   setExpr(a, 'shock', 1e9);
   for (const t of G.stack) { setExpr(t, 'shock', 1e9); t.look = a.dir; }
-  popup('压不住！', '大了 ' + ((a.r - 1) * 100).toFixed(1) + '%', 0, a.y - A.topOf(a) - 66, '#FF8A90');
+  if (doomReverse()) popup('还不够大！', '比下面小 ' + ((REVERSE_MIN - a.r) * 100).toFixed(1) + '%', 0, a.y - A.topOf(a) - 66, '#FF8A90');
+  else popup('压不住！', '大了 ' + ((a.r - 1) * 100).toFixed(1) + '%', 0, a.y - A.topOf(a) - 66, '#FF8A90');
   SFX.land(G.layer + 1); G.shake = 0.3; G.state = 'failing'; G.combo = 0; updateHUD(); buzz([30, 40, 60]);
   hideMeter(); $('hint').hidden = true; MU.silentUntil = G.time + 1e9;
   after(0.9, () => SFX.alarm());
@@ -940,13 +999,33 @@ function drawOverhang(a) {
 function startRage() {
   if (G.state !== 'settle') return;
   G.state = 'rage'; showOnly(null); $('hint').hidden = true; hideMeter();
-  const fx = $('rageFx'); fx.hidden = false; fx.classList.remove('show'); void fx.offsetWidth; fx.classList.add('show');
+  clearTimeout(bannerTimer); $('banner').classList.remove('show');
+  const fx = $('rageFx'); fx.hidden = false; fx.classList.remove('show', 'doom'); void fx.offsetWidth; fx.classList.add('show');
   $('stage').classList.add('is-raging');
+  $('rageKicker').textContent = '5TH LAYER BREAK';
+  $('rageTitle').textContent = '龟龟狂暴了！';
+  $('rageCopy').textContent = '速度失控 · 继续冲顶';
   G.shake = Math.max(G.shake, 0.26); G.flash = Math.max(G.flash, 0.18);
   SFX.rage(); buzz([22, 30, 42]);
   after(2.0, () => {
     fx.classList.remove('show'); fx.hidden = true; $('stage').classList.remove('is-raging');
     G.state = 'settle'; G.shake = Math.max(G.shake, 0.12); after(0.16, spawn);
+  });
+}
+function startDoomTurn() {
+  if (G.state !== 'settle' || G.diff !== 'doom') return;
+  G.state = 'doom'; showOnly(null); $('hint').hidden = true; hideMeter();
+  clearTimeout(bannerTimer); $('banner').classList.remove('show');
+  const fx = $('rageFx'); fx.hidden = false; fx.classList.remove('show'); fx.classList.add('doom'); void fx.offsetWidth; fx.classList.add('show');
+  $('stage').classList.add('is-dooming');
+  $('rageKicker').textContent = '10TH LAYER · HOURGLASS BREAK';
+  $('rageTitle').textContent = '末日反转！';
+  $('rageCopy').textContent = '从现在起：上面的乌龟必须比下面更大';
+  G.shake = Math.max(G.shake, 0.2); G.flash = Math.max(G.flash, 0.12);
+  SFX.rage(); buzz([18, 26]);
+  after(2.2, () => {
+    fx.classList.remove('show', 'doom'); fx.hidden = true; $('stage').classList.remove('is-dooming');
+    G.state = 'settle'; G.shake = Math.max(G.shake, 0.1); after(0.16, spawn);
   });
 }
 
@@ -979,8 +1058,8 @@ function segAt() {
 function startWheel() {
   G.state = 'wheel'; buildSegs(); sizeWheel();
   WH.ang = Math.random() * Math.PI * 2; WH.state = 'spin'; WH.lights = 0; WH.win = null; WH.last = segAt();
-  $('wheelText').textContent = '轻点转盘停下'; $('wheelTitle').textContent = '十层通关！';
-  const stars = Array.from({ length: MAX_LAYER }, (_, i) => i < G.perfects ? '★' : '☆').join('');
+  $('wheelText').textContent = '轻点转盘停下'; $('wheelTitle').textContent = goalNow() + '层通关！';
+  const stars = Array.from({ length: goalNow() }, (_, i) => i < G.perfects ? '★' : '☆').join('');
   $('luckRow').innerHTML = '<span class="stars">' + stars + '</span> · 倍率 ×' + WH.mult.toFixed(2) + (WH.luck >= 0.55 ? ' · 超级奖已解锁' : '');
   showOnly('ovWheel'); $('hint').hidden = true;
   SFX.fanfare(); MU.silentUntil = G.time + 1.0; confettiBurst(90);
@@ -1029,7 +1108,7 @@ function countUp(n) {
 }
 function paintNameSummary(energy, perfects, earned) {
   const stamp = $('nameSummary'); stamp.replaceChildren();
-  [['能量值', energy + ' 能量'], ['完美次数', perfects + '/' + MAX_LAYER], ['本局奖励', '+' + earned + ' 票']].forEach(([label, value]) => {
+  [['能量值', energy + ' 能量'], ['完美次数', perfects + '/' + goalNow()], ['本局奖励', '+' + earned + ' 票']].forEach(([label, value]) => {
     const cell = document.createElement('div'), small = document.createElement('small'), b = document.createElement('b');
     small.textContent = label; b.textContent = value; cell.append(small, b); stamp.appendChild(cell);
   });
@@ -1058,7 +1137,7 @@ async function waitForVerifiedRun(playToken) {
   }
 }
 function openNameForm(placed, earned, val, title) {
-  const coverages = G.coverages.slice(0, MAX_LAYER).map(value => Math.round(value * 10000) / 10000);
+  const coverages = G.coverages.slice(0, goalNow()).map(value => Math.round(value * 10000) / 10000);
   const energy = energyFromCoverages(coverages);
   const session = G.runSession;
   const waiting = !OFFLINE_BOARD;
@@ -1088,8 +1167,10 @@ function finish(kind, val) {
   let earned = 0, title = '', tip = '';
   if (kind === 'fail') {
     earned = levelValue(placed);
-    title = placed >= MAX_LAYER - 2 ? '就差一点！' : (placed >= 5 ? '狂暴后翻车' : '翻车了');
-    tip = '虚线变绿时落下；比下面小一点永远安全。通关后才能留名上榜。';
+    title = placed >= goalNow() - 2 ? '就差一点！' : (placed >= 5 ? '狂暴后翻车' : '翻车了');
+    tip = G.diff === 'doom' && placed >= DOOM_TURN_LAYER
+      ? '反向后要等乌龟比下面至少大 3% 再落下；越贴近 3% 越省能量。'
+      : '虚线变绿时落下；比下面小一点更稳妥。通关后才能留名上榜。';
     SFX.sad(); MU.silentUntil = G.time + 2.0;
   } else {
     earned = val.amount;
@@ -1105,7 +1186,7 @@ function finish(kind, val) {
   }
   $('rTitle').textContent = title;
   countUp(earned);
-  $('rDetail').innerHTML = '叠了 <b>' + placed + '/' + MAX_LAYER + '</b> 只 · 完美 <b>' + G.perfects + '</b> 次（+' + bonus + ' 票）<br><span class="sub">最高连击 ×' + Math.max(1, G.bestCombo) + ' · ' + D.name + '难度 · ' + theme().name + '乐园</span>';
+  $('rDetail').innerHTML = '叠了 <b>' + placed + '/' + goalNow() + '</b> 只 · 完美 <b>' + G.perfects + '</b> 次（+' + bonus + ' 票）<br><span class="sub">最高连击 ×' + Math.max(1, G.bestCombo) + ' · ' + D.name + '难度 · ' + theme().name + '乐园</span>';
   $('rTip').textContent = tip;
   G.state = 'result'; G.resultReady = false; after(0.7, () => { G.resultReady = true; });
   showOnly('ovResult'); $('hint').hidden = true; $('ladder').hidden = true; hideMeter();
@@ -1193,14 +1274,14 @@ function animChar(t, dt) {
 }
 function update(dt, tnow) {
   G.time += dt;
-  if (G.state === 'intro' || G.state === 'ready' || G.state === 'aim' || G.state === 'drop' || G.state === 'settle' || G.state === 'rage') G.runMs += dt * 1000;
+  if (G.state === 'intro' || G.state === 'ready' || G.state === 'aim' || G.state === 'drop' || G.state === 'settle' || G.state === 'rage' || G.state === 'doom') G.runMs += dt * 1000;
   for (let i = G.timers.length - 1; i >= 0; i--) { const tm = G.timers[i]; tm.t -= dt; if (tm.t <= 0) { G.timers.splice(i, 1); tm.fn(); } }
 
   if (G.state === 'title' && G.demo) {
     G.demoPhase += dt / 2.0;
     const r = 0.52 + 0.66 * (0.5 - 0.5 * Math.cos(2 * Math.PI * G.demoPhase));
     const dk = Math.floor(G.demoPhase);
-    if (dk !== G.demoK) { G.demoK = dk; G.demo.tier = (dk % MAX_LAYER) + 1; }
+    if (dk !== G.demoK) { G.demoK = dk; G.demo.tier = (dk % NORMAL_GOAL) + 1; }
     const d = G.demo;
     d.w = r * W0 * 0.94; d.y = stackTopY() - HOVER + Math.sin(G.time * 2.4) * 3;
     d.expr = r > 1 ? 'worried' : 'idle'; d.sweat = r > 0.93 && r <= 1 ? 1 : 0;
@@ -1228,7 +1309,9 @@ function update(dt, tnow) {
       a.w = widthAt(G.phase); a.r = a.w / below.w;
       a.expr = 'idle';
     }
-    a.riskTarget = blind() ? 0 : clamp((a.r - 0.82) / 0.2, 0, 1);
+    a.riskTarget = blind() ? 0 : (doomReverse()
+      ? clamp((REVERSE_MIN - a.r) / 0.12, 0, 1)
+      : clamp((a.r - 0.82) / 0.2, 0, 1));
     if (!mutationMode()) updateNeedle(a.r);
     const left = 10 - G.aimT;
     updateTimer(left);
@@ -1296,10 +1379,18 @@ function drawCanvasMeter() {
   ctx.clip();
   ctx.fillStyle = '#8C93A8'; ctx.fillRect(x, y, mw, mh);
   const span = 100 - 0;
-  ctx.fillStyle = '#E9B93C'; ctx.fillRect(x, bottom - pPerfect / span * mh, mw, pPerfect / span * mh + 2);
-  ctx.fillStyle = '#35C878'; ctx.fillRect(x, bottom - pOne / span * mh, mw, (pOne - pPerfect) / span * mh + 1);
-  ctx.fillStyle = '#E5484D'; ctx.fillRect(x, y, mw, (100 - pOne) / span * mh + 1);
-  ctx.fillStyle = 'rgba(255,255,255,.88)'; ctx.fillRect(x, bottom - pOne / span * mh - 0.8, mw, 1.7);
+  if (doomReverse()) {
+    const pMin = mpos(REVERSE_MIN), pMax = mpos(REVERSE_PERFECT);
+    ctx.fillStyle = '#E5484D'; ctx.fillRect(x, bottom - pMin / span * mh, mw, pMin / span * mh + 2);
+    ctx.fillStyle = '#35C878'; ctx.fillRect(x, bottom - pMax / span * mh, mw, (pMax - pMin) / span * mh + 1);
+    ctx.fillStyle = '#E9B93C'; ctx.fillRect(x, y, mw, (100 - pMax) / span * mh + 1);
+    ctx.fillStyle = 'rgba(255,255,255,.88)'; ctx.fillRect(x, bottom - pMin / span * mh - 0.8, mw, 1.7);
+  } else {
+    ctx.fillStyle = '#E9B93C'; ctx.fillRect(x, bottom - pPerfect / span * mh, mw, pPerfect / span * mh + 2);
+    ctx.fillStyle = '#35C878'; ctx.fillRect(x, bottom - pOne / span * mh, mw, (pOne - pPerfect) / span * mh + 1);
+    ctx.fillStyle = '#E5484D'; ctx.fillRect(x, y, mw, (100 - pOne) / span * mh + 1);
+    ctx.fillStyle = 'rgba(255,255,255,.88)'; ctx.fillRect(x, bottom - pOne / span * mh - 0.8, mw, 1.7);
+  }
   ctx.restore();
 
   roundedPath(x, y, mw, mh, mw * 0.48);
@@ -1361,7 +1452,11 @@ function render() {
   if (G.active) {
     if (G.state === 'aim' && !blind() && G.active.ready) {
       const a = G.active, b = topT();
-      A.guide(ctx, b.w, landingY(b, a.w), a.w, a.r, diff().perfect, G.time, a.r > 1, a.y + A.rimOf(a));
+      A.guide(
+        ctx, b.w, landingY(b, a.w), a.w, a.r, diff().perfect, G.time,
+        doomReverse() ? a.r < REVERSE_MIN - REVERSE_TOL : a.r > 1,
+        a.y + A.rimOf(a), doomReverse() ? REVERSE_MIN : 1
+      );
     }
     A.character(ctx, G.active, { theme: th, time: G.time, aura: false, shadow: false });
   }
@@ -1401,7 +1496,7 @@ function render() {
     else { const hh = c.h * Math.abs(Math.cos(c.rot * 1.3)) + 1; ctx.fillRect(-c.w / 2, -hh / 2, c.w, hh); }
     ctx.restore();
   }
-  if (G.state === 'aim' && G.layer === MAX_LAYER - 1) {
+  if (G.state === 'aim' && mutationMode()) {
     const mutant = mutationMode();
     const s = shapeS('pulse', frac(G.phase));
     const hv = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
@@ -1537,5 +1632,5 @@ requestAnimationFrame(frame);
 setInterval(() => { const jc = $('jackArt'); if (!$('ladder').hidden || !$('ovTitle').hidden) A.ufo(jc.getContext('2d'), jc.width, jc.height, theme(), G.time); }, 140);
 // 自动化钩子只允许本机文件与 localhost 使用，生产域名永远不暴露。
 const localDebug = location.protocol === 'file:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '::1';
-if (localDebug && location.search.indexOf('debug') >= 0) window.__dbg = { G, WH, spawn, dropNow, land, fail, startGame, startWheel, startRage, submitPendingName, finish, widthAt, showTitle, landingY, topT, baseRate, mutationMode, recordsFor, W0, MIN_FRAC, maxMul };
+if (localDebug && location.search.indexOf('debug') >= 0) window.__dbg = { G, WH, spawn, dropNow, land, fail, startGame, startWheel, startRage, submitPendingName, finish, widthAt, showTitle, landingY, topT, baseRate, chaosBaseRate, mutationMode, recordsFor, W0, MIN_FRAC, maxMul };
 })();

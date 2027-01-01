@@ -1,6 +1,6 @@
 'use strict';
 
-const DIFFICULTIES = new Set(['easy', 'normal', 'hard']);
+const DIFFICULTIES = new Set(['easy', 'normal', 'hard', 'doom']);
 
 function normalizeName(value) {
   return Array.from(String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f]/g, '').trim())
@@ -9,7 +9,8 @@ function normalizeName(value) {
 }
 
 function energyFromCoverages(coverages) {
-  return Math.round(coverages.reduce((sum, value) => sum + value, 0) * 100);
+  if (!coverages.length) return 0;
+  return Math.round(coverages.reduce((sum, value) => sum + value, 0) / coverages.length * 1000);
 }
 
 function rankRecords(records) {

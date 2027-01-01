@@ -60,7 +60,7 @@ test('ten sub-millisecond ceiling alignments are isolated', () => {
   const result = analyzeRun({ replay, telemetry: [] });
   assert.equal(result.suspected, true);
   assert.equal(result.confidence, 'high');
-  assert.ok(result.reasons.includes('十层均贴住极限安全边界'));
+  assert.ok(result.reasons.includes('全部落点均贴住极限安全边界'));
   assert.ok(result.reasons.includes('落点误差呈机械级重复'));
 });
 
@@ -120,7 +120,7 @@ test('a numeric solver targeting 980 energy is caught by server replay alone', (
 
 test('telemetry is bounded before it is stored', () => {
   const longLayer = Array.from({ length: 150 }, (_, index) => [index, 0, 0.5, 0.5, 0, 0, 1]);
-  const normalized = normalizeTelemetry(Array.from({ length: 15 }, () => longLayer));
-  assert.equal(normalized.length, 10);
-  assert.equal(normalized[0].length, 64);
+  const normalized = normalizeTelemetry(Array.from({ length: 25 }, () => longLayer));
+  assert.equal(normalized.length, 20);
+  assert.equal(normalized[0].length, 32);
 });

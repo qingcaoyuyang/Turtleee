@@ -1,14 +1,22 @@
 'use strict';
 
 const W0 = 220;
-const MAX_LAYER = 10;
+const NORMAL_LAYERS = 10;
+const DOOM_LAYERS = 20;
+const DOOM_TURN_LAYER = 10;
+const MAX_LAYER = DOOM_LAYERS;
 const MIN_FRAC = 0.24;
 const MAX_MUL = 1.06;
+const DOOM_MAX_MUL = 1.50;
 const OVER_TOL = 1.005;
+const REVERSE_MIN = 1.03;
+const REVERSE_TOL = 0.003;
+const REVERSE_PERFECT = 1.05;
 const MAX_AIM_MS = 10250;
 const CHAOS_LAMBDA = 0.018;
 const MUTATION_SIZES = [0.38, 0.54, 0.72, 0.90, 1.02];
-const CHAOS_RATES = [0.30, 0.52, 0.84, 1.24, 1.78];
+const CHAOS_RATES = [1.00, 1.02, 1.04, 1.06];
+const CHAOS_START_RATE = 1.02;
 const LAYERS = [
   { period: 2300, mode: 'linear' },
   { period: 2000, mode: 'linear' },
@@ -21,10 +29,17 @@ const LAYERS = [
   { period: 700, mode: 'linear' },
   { period: 560, mode: 'pulse' }
 ];
+const hardSpeedAt = n => n < 5 ? 1.00 : Math.max(0.42, 0.92 - (n - 5) * 0.10);
 const DIFFS = {
   easy: { perfect: 0.940, speedAt: () => 1.00 },
   normal: { perfect: 0.950, speedAt: n => n < 7 ? 1.00 : Math.max(0.50, 1.00 - (n - 6) * 0.125) },
-  hard: { perfect: 0.965, speedAt: n => n < 5 ? 1.00 : Math.max(0.42, 0.92 - (n - 5) * 0.10) }
+  hard: { perfect: 0.965, speedAt: hardSpeedAt },
+  doom: {
+    perfect: 0.965,
+    speedAt: n => n <= NORMAL_LAYERS
+      ? hardSpeedAt(n)
+      : Math.max(0.30, 0.42 - (n - NORMAL_LAYERS) * 0.012)
+  }
 };
 
 function clamp(value, lo, hi) {
@@ -45,39 +60,55 @@ function shapeS(mode, p) {
   return Math.pow(s, 1.7);
 }
 
-function widthAtPhase(layer, phase) {
+function layerGoal(difficulty) {
+  return difficulty === 'doom' ? DOOM_LAYERS : NORMAL_LAYERS;
+}
+
+function usesChaos(difficulty, layer) {
+  return (difficulty === 'hard' || difficulty === 'doom') && layer === NORMAL_LAYERS - 2;
+}
+
+function usesMutation(difficulty, layer) {
+  return (difficulty === 'hard' || difficulty === 'doom') && layer === NORMAL_LAYERS - 1;
+}
+
+function isDoomReverse(difficulty, layer) {
+  return difficulty === 'doom' && layer >= DOOM_TURN_LAYER;
+}
+
+function widthAtPhase(layer, phase, difficulty = 'easy') {
   const cfg = LAYERS[Math.min(layer, LAYERS.length - 1)];
   const lo = W0 * MIN_FRAC;
-  const hi = W0 * (layer === 0 ? 1 : MAX_MUL);
+  const hi = W0 * (isDoomReverse(difficulty, layer) ? DOOM_MAX_MUL : (layer === 0 ? 1 : MAX_MUL));
   return lo + (hi - lo) * shapeS(cfg.mode, frac(phase));
 }
 
 function buildChaos(random) {
   const intervals = [];
   let startMs = 0;
-  let fromRate = 0.68;
-  let targetRate = 0.68;
-  let durationMs = 120 + random() * 240;
+  let fromRate = CHAOS_START_RATE;
   for (let index = 0; index < 100 && startMs < 13000; index++) {
+    const choices = CHAOS_RATES.filter(rate => Math.abs(rate - fromRate) >= 0.015);
+    let targetRate = choices[Math.floor(random() * choices.length)];
+    const durationMs = 900 + random() * 700;
     const endMs = Math.min(13000, Math.round(startMs + durationMs));
-    const decay = Math.exp(-CHAOS_LAMBDA * (endMs - startMs));
-    const endRate = roundRate(targetRate + (fromRate - targetRate) * decay);
     intervals.push({
       startMs,
       endMs,
       fromRate: roundRate(fromRate),
       targetRate: roundRate(targetRate),
-      endRate
+      durationMs: endMs - startMs,
+      shape: 'smooth'
     });
     if (endMs >= 13000) break;
-    let next = CHAOS_RATES[Math.floor(random() * CHAOS_RATES.length)];
-    if (Math.abs(next - targetRate) < 0.12) next = CHAOS_RATES[(CHAOS_RATES.indexOf(next) + 2) % CHAOS_RATES.length];
     startMs = endMs;
-    fromRate = endRate;
-    targetRate = next;
-    durationMs = 140 + random() * 480;
+    fromRate = targetRate;
   }
-  return { intervals };
+  return { version: 2, intervals };
+}
+
+function chaosBaseRate(difficulty) {
+  return 1 / (LAYERS[NORMAL_LAYERS - 3].period * DIFFS[difficulty].speedAt(NORMAL_LAYERS - 2));
 }
 
 function buildMutation(random) {
@@ -98,23 +129,31 @@ function buildMutation(random) {
 
 function buildChallenge(difficulty, random = Math.random) {
   return {
-    version: 1,
-    chaos: difficulty === 'hard' ? buildChaos(random) : null,
-    mutation: difficulty === 'hard' ? buildMutation(random) : null
+    version: 2,
+    chaos: difficulty === 'hard' || difficulty === 'doom' ? buildChaos(random) : null,
+    mutation: difficulty === 'hard' || difficulty === 'doom' ? buildMutation(random) : null
   };
 }
 
 function chaosPhaseAt(ms, chaos) {
-  if (!chaos || !Array.isArray(chaos.intervals) || !chaos.intervals.length) return ms * 0.68;
+  if (!chaos || !Array.isArray(chaos.intervals) || !chaos.intervals.length) return ms * CHAOS_START_RATE;
   let elapsed = Math.max(0, ms);
   let phase = 0;
   for (const interval of chaos.intervals) {
     if (elapsed <= interval.startMs) break;
     const duration = Math.min(elapsed, interval.endMs) - interval.startMs;
     if (duration <= 0) continue;
-    const decay = Math.exp(-CHAOS_LAMBDA * duration);
-    phase += interval.targetRate * duration
-      + (interval.fromRate - interval.targetRate) * (1 - decay) / CHAOS_LAMBDA;
+    if (interval.shape === 'smooth' || chaos.version === 2) {
+      const total = Math.max(1, interval.endMs - interval.startMs);
+      const progress = clamp(duration / total, 0, 1);
+      phase += interval.fromRate * duration
+        + (interval.targetRate - interval.fromRate) * total
+        * (Math.pow(progress, 3) - 0.5 * Math.pow(progress, 4));
+    } else {
+      const decay = Math.exp(-CHAOS_LAMBDA * duration);
+      phase += interval.targetRate * duration
+        + (interval.fromRate - interval.targetRate) * (1 - decay) / CHAOS_LAMBDA;
+    }
     if (elapsed <= interval.endMs) return phase;
   }
   const last = chaos.intervals[chaos.intervals.length - 1];
@@ -132,21 +171,21 @@ function mutationAt(ms, mutation) {
 }
 
 function phaseAt(difficulty, layer, aimMs, challenge) {
-  if (difficulty === 'hard' && layer === MAX_LAYER - 2 && challenge && challenge.chaos) {
-    return chaosPhaseAt(aimMs, challenge.chaos);
+  if (usesChaos(difficulty, layer) && challenge && challenge.chaos) {
+    return chaosPhaseAt(aimMs, challenge.chaos) * chaosBaseRate(difficulty);
   }
   const cfg = LAYERS[Math.min(layer, LAYERS.length - 1)];
   return aimMs / (cfg.period * DIFFS[difficulty].speedAt(layer + 1));
 }
 
-function validateInputs(inputs) {
-  if (!Array.isArray(inputs) || inputs.length !== MAX_LAYER) return false;
+function validateInputs(inputs, difficulty = 'easy') {
+  if (!Array.isArray(inputs) || inputs.length !== layerGoal(difficulty)) return false;
   return inputs.every(value => Number.isInteger(value) && value >= 0 && value <= MAX_AIM_MS);
 }
 
 function replayRun({ difficulty, challenge, inputs }) {
   if (!DIFFS[difficulty]) return { ok: false, error: '难度无效' };
-  if (!validateInputs(inputs)) return { ok: false, error: '操作记录无效' };
+  if (!validateInputs(inputs, difficulty)) return { ok: false, error: '操作记录无效' };
 
   let belowWidth = W0;
   let perfects = 0;
@@ -155,33 +194,43 @@ function replayRun({ difficulty, challenge, inputs }) {
   const coverages = [];
   const layers = [];
 
-  for (let layer = 0; layer < MAX_LAYER; layer++) {
+  const goal = layerGoal(difficulty);
+  for (let layer = 0; layer < goal; layer++) {
     const aimMs = inputs[layer];
     let width;
-    if (difficulty === 'hard' && layer === MAX_LAYER - 1) {
+    if (usesMutation(difficulty, layer)) {
       width = W0 * mutationAt(aimMs, challenge && challenge.mutation).factor;
     } else {
-      width = widthAtPhase(layer, phaseAt(difficulty, layer, aimMs, challenge));
+      width = widthAtPhase(layer, phaseAt(difficulty, layer, aimMs, challenge), difficulty);
     }
 
     const rawWidth = width;
     const rawRatio = rawWidth / belowWidth;
     let ratio = width / belowWidth;
     let perfect = false;
-    if (ratio > 1 && ratio <= OVER_TOL) {
-      width = belowWidth;
-      ratio = 1;
-    }
-    if (ratio <= 1 && ratio >= DIFFS[difficulty].perfect) {
-      perfect = true;
-      width = Math.max(width, 0.975 * belowWidth);
-      ratio = width / belowWidth;
-    }
-    if (ratio > OVER_TOL) {
-      return { ok: false, error: '第 ' + (layer + 1) + ' 只未站稳，不能作为通关成绩' };
+    let coverage;
+    if (isDoomReverse(difficulty, layer)) {
+      if (ratio < REVERSE_MIN - REVERSE_TOL) {
+        return { ok: false, error: '第 ' + (layer + 1) + ' 只没有比下面更大，不能作为通关成绩' };
+      }
+      perfect = ratio <= REVERSE_PERFECT;
+      coverage = Math.round(clamp(REVERSE_MIN / ratio, 0, 1) * 10000) / 10000;
+    } else {
+      if (ratio > 1 && ratio <= OVER_TOL) {
+        width = belowWidth;
+        ratio = 1;
+      }
+      if (ratio <= 1 && ratio >= DIFFS[difficulty].perfect) {
+        perfect = true;
+        width = Math.max(width, 0.975 * belowWidth);
+        ratio = width / belowWidth;
+      }
+      if (ratio > OVER_TOL) {
+        return { ok: false, error: '第 ' + (layer + 1) + ' 只未站稳，不能作为通关成绩' };
+      }
+      coverage = Math.round(clamp(ratio, 0, 1) * 10000) / 10000;
     }
 
-    const coverage = Math.round(clamp(ratio, 0, 1) * 10000) / 10000;
     coverages.push(coverage);
     layers.push({
       rawWidth,
@@ -200,17 +249,29 @@ function replayRun({ difficulty, challenge, inputs }) {
     belowWidth = width;
   }
 
-  const energy = Math.round(coverages.reduce((sum, value) => sum + value, 0) * 100);
-  return { ok: true, coverages, energy, perfects, bestCombo, layers };
+  const energy = Math.round(coverages.reduce((sum, value) => sum + value, 0) / goal * 1000);
+  return { ok: true, goal, coverages, energy, perfects, bestCombo, layers };
 }
 
 module.exports = {
   W0,
   MAX_LAYER,
+  NORMAL_LAYERS,
+  DOOM_LAYERS,
+  DOOM_TURN_LAYER,
   MAX_AIM_MS,
+  DOOM_MAX_MUL,
+  REVERSE_MIN,
+  REVERSE_TOL,
+  REVERSE_PERFECT,
   DIFFS,
   LAYERS,
+  layerGoal,
+  usesChaos,
+  usesMutation,
+  isDoomReverse,
   buildChallenge,
+  chaosBaseRate,
   chaosPhaseAt,
   mutationAt,
   phaseAt,

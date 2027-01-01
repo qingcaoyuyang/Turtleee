@@ -1,7 +1,7 @@
 'use strict';
 
-const MAX_TELEMETRY_LAYERS = 10;
-const MAX_EVENTS_PER_LAYER = 64;
+const MAX_TELEMETRY_LAYERS = 20;
+const MAX_EVENTS_PER_LAYER = 32;
 const EVENT_KINDS = new Set([0, 1, 2]);
 
 function finiteNumber(value, fallback = 0) {
@@ -124,14 +124,14 @@ function analyzeTelemetry(input) {
   };
 }
 
-function analyzePrecision(layers) {
+function analyzePrecision(layers, expectedLayers) {
   const rawRatios = layers.map(layer => finiteNumber(layer.rawRatio));
   const eligible = rawRatios.filter(value => value >= 0.94 && value <= 1.006);
   const rounded = eligible.map(value => Math.round(value * 10000) / 10000);
   const center = median(eligible);
   const mad = medianAbsoluteDeviation(eligible, center);
   const unique = new Set(rounded).size;
-  const exactCeiling = layers.length === MAX_TELEMETRY_LAYERS
+  const exactCeiling = layers.length === expectedLayers
     && layers.every(layer => finiteNumber(layer.coverage) >= 0.9995);
   const machinePrecision = eligible.length >= 8
     && mad <= 0.0015;
@@ -147,12 +147,13 @@ function analyzePrecision(layers) {
 
 function analyzeRun({ replay, telemetry }) {
   const layers = Array.isArray(replay && replay.layers) ? replay.layers : [];
-  const precision = analyzePrecision(layers);
+  const expectedLayers = finiteNumber(replay && replay.goal, layers.length);
+  const precision = analyzePrecision(layers, expectedLayers);
   const input = analyzeTelemetry(telemetry);
   const evidence = [];
 
   if (precision.exactCeiling) {
-    evidence.push({ key: 'submillisecond_ceiling', weight: 45, reason: '十层均贴住极限安全边界' });
+    evidence.push({ key: 'submillisecond_ceiling', weight: 45, reason: '全部落点均贴住极限安全边界' });
   }
   if (precision.machinePrecision) {
     evidence.push({ key: 'machine_precision', weight: 70, reason: '落点误差呈机械级重复' });
