@@ -66,7 +66,6 @@ const PREF_KEY = 'mengshou_stack_prefs_v1';
 const RECORD_VERSION = 3;
 const LEADERBOARD_API = 'https://turtleee-api.azurewebsites.net/api/leaderboard';
 const RUNS_API = 'https://turtleee-api.azurewebsites.net/api/runs';
-const TURNSTILE_SITE_KEY = '0x4AAAAAAHI4oDBtftgnwBkv';
 const OFFLINE_BOARD = location.search.indexOf('offline') >= 0;
 const BOARD_KEYS = ['easy', 'normal', 'hard'];
 const MAX_BEHAVIOR_EVENTS = 64;
@@ -92,7 +91,6 @@ const G = {
   playToken: 0, runSession: null, runSessionPromise: null, runInputs: [], runQueue: Promise.resolve(),
   runRequestError: null, rankedEligible: false, verifiedRun: null, verifiedRunPromise: null, runVerificationError: null,
   behaviorStart: 0, behaviorEvents: [], behaviorLastMove: -1,
-  turnstileToken: '', turnstileWidget: null,
   meterVisible: false, meterR: 1, meterBeat: 0,
   chaosRate: 1, chaosTarget: 1, chaosLeft: 0, chaosBeat: 0,
   cam: CAM0, camT: CAM0, shake: 0, flash: 0, beatFlash: 0, time: 0, resultReady: false,
@@ -464,72 +462,6 @@ async function startVerifiedRun() {
     clientSignals: browserSignals()
   });
 }
-let turnstileScriptPromise = null;
-function loadTurnstile() {
-  if (window.turnstile) return Promise.resolve(window.turnstile);
-  if (!turnstileScriptPromise) {
-    turnstileScriptPromise = new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-      script.async = true;
-      script.defer = true;
-      script.onload = () => window.turnstile ? resolve(window.turnstile) : reject(new Error('真人验证组件加载失败'));
-      script.onerror = () => reject(new Error('真人验证组件加载失败，请检查网络'));
-      document.head.appendChild(script);
-    }).catch(error => {
-      turnstileScriptPromise = null;
-      throw error;
-    });
-  }
-  return turnstileScriptPromise;
-}
-function clearHumanVerification() {
-  G.turnstileToken = '';
-  if (G.turnstileWidget != null && window.turnstile) {
-    try { window.turnstile.remove(G.turnstileWidget); } catch (error) { }
-  }
-  G.turnstileWidget = null;
-  const box = $('humanCheck');
-  if (box) { box.replaceChildren(); box.hidden = true; }
-}
-function beginHumanVerification() {
-  if (OFFLINE_BOARD) return Promise.resolve('');
-  const box = $('humanCheck');
-  clearHumanVerification();
-  box.hidden = false;
-  return loadTurnstile().then(turnstile => new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => finish(new Error('真人验证超时，请重试')), 25000);
-    function finish(error, token) {
-      if (settled) return;
-      settled = true; clearTimeout(timer);
-      if (error) reject(error); else resolve(token);
-    }
-    G.turnstileWidget = turnstile.render(box, {
-      sitekey: TURNSTILE_SITE_KEY,
-      action: 'leaderboard_submit',
-      cData: G.runSession ? G.runSession.runId.replace(/-/g, '') : '',
-      theme: 'light',
-      callback: token => {
-        G.turnstileToken = token;
-        if (G.state === 'name' && G.pendingRun && G.pendingRun.verified) {
-          $('nameError').hidden = true;
-          $('btnSubmitName').disabled = false; $('btnSubmitName').textContent = '写下名字，登上榜单';
-        }
-        finish(null, token);
-      },
-      'expired-callback': () => {
-        G.turnstileToken = '';
-        if (G.state === 'name' && G.pendingRun && G.pendingRun.verified) {
-          $('btnSubmitName').disabled = false; $('btnSubmitName').textContent = '重新完成真人验证';
-          $('nameError').textContent = '真人验证已过期，请重新验证。'; $('nameError').hidden = false;
-        }
-      },
-      'error-callback': () => finish(new Error('真人验证失败，请重试')),
-      'timeout-callback': () => finish(new Error('真人验证超时，请重试'))
-    });
-  }));
-}
 function queueRunCheckpoint(layer, aimMs) {
   if (OFFLINE_BOARD || !G.runSession) return;
   const session = G.runSession, playToken = G.playToken;
@@ -614,8 +546,7 @@ async function persistLeaderboardRecord(record) {
   const data = await postApi(LEADERBOARD_API, {
     runId: record.runId,
     token: record.token,
-    name: record.name,
-    turnstileToken: G.turnstileToken
+    name: record.name
   });
   const board = data.board === 'infamous' ? 'infamous' : 'main';
   const state = boardState(record.diff, board);
@@ -800,7 +731,6 @@ function startGame() {
   G.aimTimeMs = 0; G.runSession = null; G.runSessionPromise = null; G.runInputs = []; G.runQueue = Promise.resolve();
   G.runRequestError = null; G.rankedEligible = OFFLINE_BOARD; G.verifiedRun = null; G.verifiedRunPromise = null; G.runVerificationError = null;
   G.active = null; G.falling = null; G.demo = null; G.timers = []; G.pendingRun = null; G.highlightRecordId = '';
-  clearHumanVerification();
   G.chaosRate = 1; G.chaosTarget = 1; G.chaosLeft = 0; G.chaosBeat = 0;
   G.camT = CAM0; G.cam = CAM0; G.state = 'intro'; MU.silentUntil = 0;
   if (!OFFLINE_BOARD) {
@@ -844,17 +774,12 @@ const MUTATION_SIZES = [0.38, 0.54, 0.72, 0.90, 1.02];
 function applyMutationState(a, state, animate) {
   a.mutIndex = state.index;
   a.mutW = W0 * state.factor;
-  if (!animate) return;
-  a.mutFlash = 0.22;
-  setExpr(a, 'shock', 0.16); a.paddle = 1.15 + Math.random() * 0.55;
-  for (let i = 0; i < 5; i++) sparkle(a);
-  G.flash = Math.max(G.flash, 0.045);
 }
 function setMutation(a, animate) {
   const choices = MUTATION_SIZES.map((s, i) => i).filter(i => i !== a.mutIndex);
   const index = choices[Math.floor(Math.random() * choices.length)];
   applyMutationState(a, { index, factor: MUTATION_SIZES[index] }, animate);
-  a.mutNext = 0.16 + Math.random() * 0.58;
+  a.mutNext = 0.70 + Math.random() * 0.65;
 }
 function updateChaos(dt) {
   if (!(G.diff === 'hard' && G.layer === MAX_LAYER - 2)) {
@@ -884,10 +809,9 @@ function spawn() {
       a.mutNext = 1e9;
     } else {
       a.mutIndex = Math.floor(Math.random() * MUTATION_SIZES.length);
-      a.mutW = W0 * MUTATION_SIZES[a.mutIndex]; a.mutNext = 0.28 + Math.random() * 0.42;
+      a.mutW = W0 * MUTATION_SIZES[a.mutIndex]; a.mutNext = 0.52 + Math.random() * 0.38;
     }
-    a.mutFlash = 0;
-    a.w = a.mutW; a.expr = 'shock'; a.exprT = 0.42; a.paddle = 1.35;
+    a.w = a.mutW; a.expr = 'idle'; a.exprT = 0; a.paddle = 0;
   }
   if (G.diff === 'hard' && G.layer === MAX_LAYER - 2) {
     G.chaosRate = 0.68; G.chaosTarget = 0.68; G.chaosLeft = 0.12 + Math.random() * 0.24;
@@ -1124,17 +1048,7 @@ async function waitForVerifiedRun(playToken) {
     });
     paintNameSummary(pending.energy, pending.perfects, pending.earned);
     $('nameError').hidden = true;
-    button.disabled = true; button.textContent = '正在加载真人验证…';
-    try {
-      await beginHumanVerification();
-      if (G.playToken !== playToken || G.state !== 'name' || !G.pendingRun || !G.pendingRun.verified) return;
-      button.disabled = false; button.textContent = '写下名字，登上榜单';
-    } catch (verificationError) {
-      if (G.playToken !== playToken || G.state !== 'name' || !G.pendingRun || !G.pendingRun.verified) return;
-      $('nameError').textContent = (verificationError && verificationError.message) || '真人验证失败，请重试';
-      $('nameError').hidden = false;
-      button.disabled = false; button.textContent = '重试真人验证';
-    }
+    button.disabled = false; button.textContent = '写下名字，登上榜单';
   } catch (error) {
     if (G.playToken !== playToken || G.state !== 'name' || !G.pendingRun) return;
     G.pendingRun.verified = false; G.pendingRun.awaitingVerification = false;
@@ -1158,7 +1072,6 @@ function openNameForm(placed, earned, val, title) {
   };
   $('nameDiff').textContent = diff().name;
   paintNameSummary(energy, G.perfects, earned);
-  clearHumanVerification();
   const input = $('playerNameInput'); input.value = G.playerName || '';
   $('nameError').hidden = true; input.closest('.name-card').classList.remove('shake');
   const button = $('btnSubmitName');
@@ -1212,19 +1125,6 @@ async function submitPendingName() {
     card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake'); input.focus();
     return;
   }
-  if (!OFFLINE_BOARD && !G.turnstileToken) {
-    $('nameError').textContent = '请先完成真人验证，再提交榜单。'; $('nameError').hidden = false;
-    if (!G.submittingName) {
-      G.submittingName = true; $('btnSubmitName').disabled = true; $('btnSubmitName').textContent = '正在准备真人验证…';
-      beginHumanVerification().catch(error => {
-        if (G.state === 'name') {
-          $('nameError').textContent = (error && error.message) || '真人验证失败，请重试'; $('nameError').hidden = false;
-          $('btnSubmitName').disabled = false; $('btnSubmitName').textContent = '重试真人验证';
-        }
-      }).finally(() => { G.submittingName = false; });
-    }
-    return;
-  }
   const button = $('btnSubmitName'), card = input.closest('.name-card');
   G.submittingName = true; button.disabled = true; button.textContent = '正在写入全服榜…'; $('nameError').hidden = true;
   try {
@@ -1245,16 +1145,13 @@ async function submitPendingName() {
     $('nameError').hidden = false;
     card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
     input.focus();
-    if (!OFFLINE_BOARD && message.indexOf('真人验证') >= 0) {
-      G.turnstileToken = ''; beginHumanVerification().catch(() => { });
-    }
   } finally {
     G.submittingName = false;
-    const canSubmit = G.pendingRun && G.pendingRun.verified === true && (OFFLINE_BOARD || !!G.turnstileToken);
+    const canSubmit = G.pendingRun && G.pendingRun.verified === true;
     button.disabled = !canSubmit;
     button.textContent = canSubmit
       ? '写下名字，登上榜单'
-      : (G.pendingRun && G.pendingRun.awaitingVerification ? '正在校验本局成绩…' : (G.pendingRun && G.pendingRun.verified ? '完成真人验证后上榜' : '本局无法上榜'));
+      : (G.pendingRun && G.pendingRun.awaitingVerification ? '正在校验本局成绩…' : '本局无法上榜');
   }
 }
 
@@ -1316,7 +1213,6 @@ function update(dt, tnow) {
     if (a.spawnT > 0.6) a.ready = true;
     G.aimTimeMs += dt * 1000; G.aimT = G.aimTimeMs / 1000; G.lastUpdate = tnow;
     if (mutationMode()) {
-      a.mutFlash = Math.max(0, (a.mutFlash || 0) - dt);
       if (G.runSession && G.runSession.challenge && G.runSession.challenge.mutation) {
         const state = mutationAtAimTime(G.aimTimeMs, G.runSession.challenge.mutation);
         if (state.index !== a.mutIndex) applyMutationState(a, state, true);
@@ -1325,7 +1221,7 @@ function update(dt, tnow) {
         if (a.mutNext <= 0) setMutation(a, true);
       }
       a.w = a.mutW; a.r = a.w / below.w;
-      a.paddle = Math.max(1, a.paddle - dt * 1.35);
+      a.paddle = Math.max(0, a.paddle - dt * 2);
     } else {
       if (G.runSession && G.rankedEligible) G.phase = phaseAtAimTime(G.aimTimeMs);
       else { updateChaos(dt); advancePhase(dt * 1000); }
@@ -1334,7 +1230,6 @@ function update(dt, tnow) {
     }
     a.riskTarget = blind() ? 0 : clamp((a.r - 0.82) / 0.2, 0, 1);
     if (!mutationMode()) updateNeedle(a.r);
-    if (a.tier >= 10 && Math.random() < dt * 16) sparkle(a);
     const left = 10 - G.aimT;
     updateTimer(left);
     if (left <= 3.2 && left > 0 && Math.floor(left * 2) !== Math.floor((left + dt) * 2)) SFX.tick();
@@ -1507,11 +1402,11 @@ function render() {
     ctx.restore();
   }
   if (G.state === 'aim' && G.layer === MAX_LAYER - 1) {
-    const mutant = mutationMode(), a = G.active;
-    const s = mutant && a ? Math.max(0.14, (a.mutFlash || 0) / 0.22) : shapeS('pulse', frac(G.phase));
+    const mutant = mutationMode();
+    const s = shapeS('pulse', frac(G.phase));
     const hv = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
     hv.addColorStop(0, mutant ? 'rgba(255,137,70,0)' : 'rgba(229,72,77,0)');
-    hv.addColorStop(1, mutant ? 'rgba(205,52,255,' + (0.08 + 0.26 * s) + ')' : 'rgba(229,72,77,' + (0.06 + 0.26 * s) + ')');
+    hv.addColorStop(1, mutant ? 'rgba(205,52,255,.08)' : 'rgba(229,72,77,' + (0.06 + 0.26 * s) + ')');
     ctx.fillStyle = hv; ctx.fillRect(0, 0, W, H);
   }
   if (G.flash > 0) { ctx.fillStyle = 'rgba(255,250,220,' + G.flash + ')'; ctx.fillRect(0, 0, W, H); }

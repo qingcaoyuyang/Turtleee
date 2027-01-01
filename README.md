@@ -33,13 +33,13 @@
 - 全服榜保存在 Azure Table Storage，所有玩家共享且长期保留；彩票和设置仍保存在浏览器本地
 - 正式榜采用服务器开局凭证、逐层操作回执与十层回放验证；客户端不提交能量、覆盖率、完美次数或通关用时
 - 服务器只接受已通过回放验证的成绩，并把模拟结果与运行凭证绑定；同一局只能上榜一次
-- 上榜前必须通过绑定当前运行 ID 的 Cloudflare Turnstile 真人验证；验证令牌只能使用一次
+- 通关后只需输入名字即可上榜，不加载第三方真人验证，也不要求能访问境外网络；服务器仍会校验本局运行凭证与完整回放
 - 生产域名拒绝声明为自动化或 Headless 的浏览环境；宽度仪只在 Canvas 内渲染，不再向 DOM 暴露百分比和指针位置
 - 每层只采集匿名的指针运动摘要：事件是否由浏览器原生生成、移动路径与时间间隔；不采集键盘内容或身份信息
 - 服务端会独立检查十层落点是否出现机械级重复，再与合成事件、无变化点击、固定直线轨迹交叉判定；删除前端遥测也绕不过几何检查
 - 高置信自动化成绩仍可提交，但只能进入独立的「外挂耻辱榜」，不会进入正式榜；耻辱榜按难度隔离、公开展示隔离原因且没有排位奖励
 - 只凭“得分高”不会定罪；普通高手有自然误差和真人输入轨迹时仍进入正式榜
-- 旧版及未通过真人验证的成绩继续保留在 Azure 表中，但不会进入正式榜；正式榜只展示验证协议版本 3 的成绩
+- 旧版及未通过服务器回放验证的成绩继续保留在 Azure 表中，但不会进入正式榜；正式榜只展示验证协议版本 3 的成绩
 - 调试结算入口只在本地文件、`localhost` 和 `127.0.0.1` 可用，线上域名不会暴露；`?offline=1` 只进入本地练习榜
 
 ## 目录
@@ -67,7 +67,6 @@ api/
   src/lib/ranking.js            能量计算与排名规则
   src/lib/security.js           凭证哈希、设备绑定、自动化信号与 CORS
   src/lib/tables.js             Azure Table Storage 连接
-  src/lib/turnstile.js          Cloudflare Turnstile 服务端校验
   test/                           API 单元测试
 ```
 
@@ -101,6 +100,3 @@ npm test --prefix api            # 服务器回放、能量与排名规则测试
 `mengshou_stack_prefs_v1`（设置、彩票）继续保存在浏览器本地。
 `mengshou_stack_records_v1` 只用于 `?offline=1` 的本地测试模式；正式站点使用 Azure Table Storage 的
 `leaderboard` 表和临时 `leaderboardruns` 校验表。
-
-Cloudflare Turnstile 的公开 Site Key 位于 `src/game.js`，服务端密钥通过 Azure Function App
-设置项 `TURNSTILE_SECRET_KEY` 注入。

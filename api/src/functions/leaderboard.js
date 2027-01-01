@@ -6,11 +6,9 @@ const {
   CORS_HEADERS,
   response,
   tokensEqual,
-  clientIp,
   clientContext
 } = require('../lib/security');
 const { DIFFICULTIES, normalizeName, rankRecords } = require('../lib/ranking');
-const { verifyTurnstileToken } = require('../lib/turnstile');
 
 const BOARD_TABLE = 'leaderboard';
 const RUNS_TABLE = 'leaderboardruns';
@@ -103,7 +101,6 @@ async function handlePost(request) {
   }
   const runId = String(body && body.runId || '');
   const token = body && body.token;
-  const turnstileToken = body && body.turnstileToken;
   const name = normalizeName(body && body.name);
   if (!runId) return response(400, { ok: false, error: '缺少通关凭证' });
   if (!name) return response(400, { ok: false, error: '名字不能为空' });
@@ -125,16 +122,6 @@ async function handlePost(request) {
     if (session.status === 'submitted' && session.submittedName && session.submittedName !== name) {
       return response(409, { ok: false, error: '本局已经使用其他名字上榜' });
     }
-    let humanVerified = false;
-    try {
-      const turnstileCdata = runId.replace(/-/g, '');
-      humanVerified = await verifyTurnstileToken(turnstileToken, clientIp(request), turnstileCdata);
-    } catch (error) {
-      request.context.error('Turnstile verification unavailable', error);
-      return response(503, { ok: false, error: '真人验证服务暂时不可用，请稍后重试' });
-    }
-    if (!humanVerified) return response(403, { ok: false, error: '真人验证未通过，请完成验证后再上榜' });
-
     let verdict = {};
     try {
       verdict = JSON.parse(session.behaviorVerdict || '{}');

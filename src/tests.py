@@ -72,22 +72,19 @@ async def records(p):
     print('[榜单] 提交前后:', R, '三档条目:', counts, '通过' if counts == [1, 1, 1] else '失败', ' 错误', L); await b.close()
 
 async def human(p):
-    """线上留名路径：服务器回放完成后加载 Turnstile，提交体不包含成绩字段"""
+    """线上留名路径：服务器回放完成后直接填名上榜，不请求 Cloudflare"""
     b, g, L = await page(p, (540, 980))
-    posted = {}
+    posted = {}; cloudflare = []
     async def route(r):
         url = r.request.url
-        if 'challenges.cloudflare.com/turnstile' in url:
-            await r.fulfill(status=200, content_type='application/javascript', body="""
-              window.turnstile={render:(box,opts)=>{window.__turnstileOptions={action:opts.action,cData:opts.cData};
-              setTimeout(()=>opts.callback('mock-turnstile-token-12345678901234567890'),40);return 'mock-widget';},remove:()=>{}};
-            """)
+        if 'challenges.cloudflare.com' in url:
+            cloudflare.append(url); await r.abort()
         elif 'leaderboard' in url and r.request.method == 'GET':
             await r.fulfill(status=200, content_type='application/json', body='{"ok":true,"records":[],"total":0}')
         elif 'leaderboard' in url and r.request.method == 'POST':
             posted.update(r.request.post_data_json or {})
             await r.fulfill(status=201, content_type='application/json', body=json.dumps({
-                'ok': True, 'difficulty': 'easy', 'total': 1, 'rank': 1,
+                'ok': True, 'difficulty': 'easy', 'board': 'main', 'total': 1, 'rank': 1,
                 'submitted': {'id': 'run-1', 'difficulty': 'easy', 'name': posted.get('name', ''),
                               'energy': 980, 'perfects': 9, 'runMs': 12000},
                 'records': []
@@ -104,13 +101,11 @@ async def human(p):
       D.finish('jackpot',{amount:1000,jack:true,superJack:false});
     }""")
     await g.wait_for_function("()=>!document.getElementById('btnSubmitName').disabled", timeout=5000)
-    options = await g.evaluate("()=>window.__turnstileOptions")
     await g.fill('#playerNameInput', '真人测试'); await g.click('#btnSubmitName')
     await g.wait_for_selector('#ovRecords:not([hidden])', timeout=5000)
-    ok = options == {'action': 'leaderboard_submit', 'cData': '11111111222233334444555555555555'} \
-        and posted.get('turnstileToken') == 'mock-turnstile-token-12345678901234567890' \
+    ok = not cloudflare and sorted(posted) == ['name', 'runId', 'token'] \
         and 'coverages' not in posted and 'energy' not in posted and 'runMs' not in posted
-    print('[真人验证] Turnstile 回调与提交字段:', '通过' if ok else '失败', options, sorted(posted), '错误', L)
+    print('[直接上榜] 无 Cloudflare 请求:', not cloudflare, '提交字段:', '通过' if ok else '失败', sorted(posted), '错误', L)
     await b.close()
 
 async def anticheat(p):
@@ -166,6 +161,27 @@ async def anticheat(p):
           '点击:', has_click, '耻辱榜:', title.replace('\n', ' '), '通过' if ok else '失败', '错误', L)
     await b.close()
 
+async def mutation(p):
+    """地狱第 10 只雷霆龟只做可读的离散尺寸跳变，不再挥手、爆闪或持续抖动"""
+    b, g, L = await page(p, (480, 900))
+    await g.add_init_script("localStorage.setItem('%s',JSON.stringify({theme:'park',diff:'hard',coins:5,muted:true}))" % PREF)
+    await g.goto(URL + '?debug=1&offline=1'); await g.wait_for_timeout(450); await g.evaluate(JS_SET); await g.click('#btnStart')
+    for _ in range(9):
+        assert await until(g, READY), '没有等到可落子状态'
+        await g.evaluate("r=>__drop(r)", .975); await g.wait_for_timeout(140)
+    assert await until(g, "()=>__dbg.G.layer===9&&__dbg.G.state==='aim'&&__dbg.G.active&&__dbg.G.active.ready")
+    samples = []
+    for _ in range(60):
+        samples.append(await g.evaluate("()=>{const a=__dbg.G.active;return {idx:a.mutIndex,paddle:a.paddle,w:Math.round(a.w)}}"))
+        await g.wait_for_timeout(50)
+    changes = sum(1 for a, b in zip(samples, samples[1:]) if a['idx'] != b['idx'])
+    max_paddle = max(item['paddle'] for item in samples)
+    ok = 2 <= changes <= 6 and max_paddle == 0 and not L
+    await g.screenshot(path=f'{OUT}/mutation_{BR}.png')
+    print('[变异龟] 3 秒尺寸跳变:', changes, '最大挥手振荡:', max_paddle,
+          '尺寸档:', sorted(set(item['w'] for item in samples)), '通过' if ok else '失败', '错误', L)
+    await b.close()
+
 async def preview(p):
     """应用内预览：sandbox="allow-scripts" 的 srcdoc iframe，网络全部拦掉"""
     b, g, L = await page(p, (900, 900)); N = []
@@ -189,7 +205,7 @@ async def fps(p):
         await until(g, READY); print('[帧率]', size, 'x%d' % d, '标题', a, 'fps，九层塔', await g.evaluate(M, 150), 'fps（无显卡软件渲染）'); await b.close()
 
 async def main():
-    todo = sys.argv[1:] or ['real', 'flow', 'records', 'human', 'anticheat', 'preview', 'fps']
+    todo = sys.argv[1:] or ['real', 'flow', 'records', 'human', 'anticheat', 'mutation', 'preview', 'fps']
     async with async_playwright() as p:
         for t in todo: await globals()[t](p)
 asyncio.run(main())

@@ -195,8 +195,6 @@ button{font-family:inherit}
 .rung.prize em{color:#FFFDF0}
 .rung.top{background:linear-gradient(180deg,#FFE9A8,#F7B733)}
 
-.human-check{display:flex;justify-content:center;align-items:center;min-height:7cqw;margin:1.4cqw 0 .4cqw}
-.human-check[hidden]{display:none}
 
 /* ---------------- overlays ---------------- */
 .overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:4cqw;

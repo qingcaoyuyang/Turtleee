@@ -83,7 +83,7 @@ function buildChaos(random) {
 function buildMutation(random) {
   const steps = [];
   let untilMs = 0;
-  let nextDwell = 280 + random() * 420;
+  let nextDwell = 520 + random() * 380;
   let previous = -1;
   for (let index = 0; index < 100 && untilMs < 13000; index++) {
     const choices = MUTATION_SIZES.map((size, choiceIndex) => ({ size, choiceIndex })).filter(item => item.choiceIndex !== previous);
@@ -91,7 +91,7 @@ function buildMutation(random) {
     previous = selected.choiceIndex;
     untilMs = Math.min(13000, Math.round(untilMs + nextDwell));
     steps.push({ untilMs, factor: selected.size });
-    nextDwell = 160 + random() * 580;
+    nextDwell = 700 + random() * 650;
   }
   return { steps };
 }

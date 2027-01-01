@@ -78,6 +78,10 @@ test('server-generated challenge is reproducible and supports hard-mode randomne
   assert.deepEqual(challengeA, challengeB);
   assert.ok(challengeA.chaos.intervals.length > 10);
   assert.ok(challengeA.mutation.steps.length > 10);
+  const mutationGaps = challengeA.mutation.steps.map((step, index, steps) =>
+    step.untilMs - (index ? steps[index - 1].untilMs : 0));
+  assert.ok(mutationGaps.every(gap => gap >= 520), 'mutation jumps should leave a readable dwell window');
+  assert.ok(new Set(mutationGaps).size > 6, 'mutation dwell windows should remain unpredictable');
   assert.ok(mutationAt(0, challengeA.mutation).factor >= 0.38);
 });
 
